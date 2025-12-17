@@ -1,0 +1,13 @@
+- [ ] What are my encoders and decoders really doing?
+- [ ] Run through ilya's implementation of GPT
+- [ ] What is training loss vs. validation loss and do I need both?
+- [ ] Why are grads zeroed in places?
+- [ ] What's the intuititon for activation functions?
+- [ ] Implement a better "grid based" decoder
+    - How do I know its the decoder and not the encoder? because of the location being right? but couldn't the encoder be fucking up how its describing the geometry?
+- [ ] Can i compare a weight sharing model vs. a not weight sharing?
+- [ ] How different is this from visual diffusion models like stable diffusion?
+- [ ] Implement basic transformer with self attention in a 3D modeling scheme
+- [ ] Build some model components from scratch so I can get familiar with the np / torch semantics
+- [ ] Simplify current model(s).py and understand the entire loop (training, batching, validation, data ingestion, etc.) end to end so I can reproduce it
+- [ ] Review GPT conversation arround transformers + self attention

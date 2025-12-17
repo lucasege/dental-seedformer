@@ -1,0 +1,345 @@
+"""
+Starter Script for Processing Dental Crown Point Cloud Data
+
+This script demonstrates how to:
+1. Load and preprocess the point cloud data
+2. Prepare data for training
+3. Set up basic data loaders
+"""
+
+import numpy as np
+import torch
+from torch.utils.data import Dataset, DataLoader
+from typing import Tuple, Optional
+
+class DentalCrownDataset(Dataset):
+    """
+    Dataset class for dental crown point cloud completion task.
+    
+    X: Incomplete scenes (4096 points)
+    Y: Missing tooth point clouds (2048 points)
+    """
+    
+    def __init__(
+        self,
+        X_path: str,
+        Y_path: str,
+        normalize: bool = True,
+        dtype: str = 'float32',
+        augment: bool = False
+    ):
+        """
+        Args:
+            X_path: Path to X numpy file
+            Y_path: Path to Y numpy file
+            normalize: Whether to normalize coordinates to [-1, 1]
+            dtype: Data type to use ('float32' or 'float16')
+            augment: Whether to apply data augmentation
+        """
+        # Load data
+        X = np.load(X_path).astype(dtype)
+        Y = np.load(Y_path).astype(dtype)
+        
+        self.X = X
+        self.Y = Y
+        self.normalize = normalize
+        self.augment = augment
+        
+        # Compute normalization statistics from training data
+        if normalize:
+            # Use global statistics across all samples
+            self.coord_mean = X[:, :, :3].mean()
+            self.coord_std = X[:, :, :3].std()
+            # Alternative: normalize per sample (uncomment if preferred)
+            # self.coord_mean = X[:, :, :3].mean(axis=(0, 1), keepdims=True)
+            # self.coord_std = X[:, :, :3].std(axis=(0, 1), keepdims=True)
+            
+            print(f"Normalization stats - Mean: {self.coord_mean:.2f}, Std: {self.coord_std:.2f}")
+    
+    def __len__(self) -> int:
+        return len(self.X)
+    
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Returns:
+            X_sample: Incomplete scene (4096, 6)
+            Y_sample: Missing tooth (2048, 6)
+        """
+        X_sample = self.X[idx].copy()
+        Y_sample = self.Y[idx].copy()
+        
+        # Normalize coordinates (not normals)
+        if self.normalize:
+            X_sample[:, :3] = (X_sample[:, :3] - self.coord_mean) / self.coord_std
+            Y_sample[:, :3] = (Y_sample[:, :3] - self.coord_mean) / self.coord_std
+        
+        # Data augmentation
+        if self.augment:
+            X_sample, Y_sample = self._augment(X_sample, Y_sample)
+        
+        # Convert to torch tensors
+        X_tensor = torch.from_numpy(X_sample).float()
+        Y_tensor = torch.from_numpy(Y_sample).float()
+        
+        return X_tensor, Y_tensor
+    
+    def _augment(self, X: np.ndarray, Y: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Apply random augmentation to point clouds"""
+        # Random rotation around Z-axis (vertical)
+        angle = np.random.uniform(0, 2 * np.pi)
+        cos_a, sin_a = np.cos(angle), np.sin(angle)
+        rotation_matrix = np.array([
+            [cos_a, -sin_a, 0],
+            [sin_a, cos_a, 0],
+            [0, 0, 1]
+        ])
+        
+        # Apply rotation to coordinates
+        X[:, :3] = X[:, :3] @ rotation_matrix.T
+        Y[:, :3] = Y[:, :3] @ rotation_matrix.T
+        
+        # Rotate normals
+        X[:, 3:6] = X[:, 3:6] @ rotation_matrix.T
+        Y[:, 3:6] = Y[:, 3:6] @ rotation_matrix.T
+        
+        # Random translation (small)
+        translation = np.random.uniform(-0.1, 0.1, size=(1, 3))
+        X[:, :3] += translation
+        Y[:, :3] += translation
+        
+        # Random scaling (slight)
+        scale = np.random.uniform(0.95, 1.05)
+        X[:, :3] *= scale
+        Y[:, :3] *= scale
+        
+        return X, Y
+
+
+class SingleSampleDataset(Dataset):
+    """
+    Dataset class for overfitting tests - repeats a single sample many times.
+    
+    This is used to test if your model can overfit to a single sample.
+    If it can't overfit, there's likely a bug (learning rate, normalization, etc.).
+    """
+    
+    def __init__(
+        self,
+        X_path: str,
+        Y_path: str,
+        sample_idx: int = 0,
+        num_repeats: int = 100,
+        normalize: bool = True,
+        dtype: str = 'float32',
+        augment: bool = False
+    ):
+        """
+        Args:
+            X_path: Path to X numpy file
+            Y_path: Path to Y numpy file
+            sample_idx: Which sample to use (default: 0)
+            num_repeats: How many times to repeat the sample (default: 100)
+            normalize: Whether to normalize coordinates
+            dtype: Data type to use ('float32' or 'float16')
+            augment: Whether to apply data augmentation (usually False for overfit test)
+        """
+        # Load data
+        X = np.load(X_path).astype(dtype)
+        Y = np.load(Y_path).astype(dtype)
+        
+        # Get single sample
+        self.X_sample = X[sample_idx].copy()
+        self.Y_sample = Y[sample_idx].copy()
+        self.num_repeats = num_repeats
+        self.normalize = normalize
+        self.augment = augment
+        
+        # Compute normalization statistics from the single sample
+        if normalize:
+            # Use statistics from this single sample
+            self.coord_mean = self.X_sample[:, :3].mean()
+            self.coord_std = self.X_sample[:, :3].std()
+            print(f"SingleSampleDataset - Sample {sample_idx}")
+            print(f"  Normalization stats - Mean: {self.coord_mean:.2f}, Std: {self.coord_std:.2f}")
+            print(f"  Repeating sample {num_repeats} times")
+    
+    def __len__(self) -> int:
+        return self.num_repeats
+    
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Returns the same sample every time (for overfitting test).
+        Note: idx is ignored - always returns the same sample.
+        """
+        X_sample = self.X_sample.copy()
+        Y_sample = self.Y_sample.copy()
+        
+        # Normalize coordinates (not normals)
+        if self.normalize:
+            X_sample[:, :3] = (X_sample[:, :3] - self.coord_mean) / self.coord_std
+            Y_sample[:, :3] = (Y_sample[:, :3] - self.coord_mean) / self.coord_std
+        
+        # Data augmentation (usually False for overfit test, but option available)
+        if self.augment:
+            X_sample, Y_sample = self._augment(X_sample, Y_sample)
+        
+        # Convert to torch tensors
+        X_tensor = torch.from_numpy(X_sample).float()
+        Y_tensor = torch.from_numpy(Y_sample).float()
+        
+        return X_tensor, Y_tensor
+    
+    def _augment(self, X: np.ndarray, Y: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Apply random augmentation to point clouds (same as DentalCrownDataset)"""
+        # Random rotation around Z-axis (vertical)
+        angle = np.random.uniform(0, 2 * np.pi)
+        cos_a, sin_a = np.cos(angle), np.sin(angle)
+        rotation_matrix = np.array([
+            [cos_a, -sin_a, 0],
+            [sin_a, cos_a, 0],
+            [0, 0, 1]
+        ])
+        
+        # Apply rotation to coordinates
+        X[:, :3] = X[:, :3] @ rotation_matrix.T
+        Y[:, :3] = Y[:, :3] @ rotation_matrix.T
+        
+        # Rotate normals
+        X[:, 3:6] = X[:, 3:6] @ rotation_matrix.T
+        Y[:, 3:6] = Y[:, 3:6] @ rotation_matrix.T
+        
+        # Random translation (small)
+        translation = np.random.uniform(-0.1, 0.1, size=(1, 3))
+        X[:, :3] += translation
+        Y[:, :3] += translation
+        
+        # Random scaling (slight)
+        scale = np.random.uniform(0.95, 1.05)
+        X[:, :3] *= scale
+        Y[:, :3] *= scale
+        
+        return X, Y
+    
+    def get_sample(self) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Get the original sample (for visualization).
+        Returns unnormalized numpy arrays.
+        """
+        return self.X_sample.copy(), self.Y_sample.copy()
+
+
+def chamfer_distance(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """
+    Compute Chamfer Distance between two point clouds.
+    
+    Args:
+        pred: Predicted point cloud (B, N, 3)
+        target: Target point cloud (B, M, 3)
+    
+    Returns:
+        Chamfer distance (scalar)
+    """
+    # Compute pairwise distances
+    dist_matrix = torch.cdist(pred, target)  # (B, N, M)
+    
+    # Distance from pred to target
+    dist_pred_to_target = dist_matrix.min(dim=2)[0]  # (B, N)
+    
+    # Distance from target to pred
+    dist_target_to_pred = dist_matrix.min(dim=1)[0]  # (B, M)
+    
+    # Chamfer distance
+    chamfer = dist_pred_to_target.mean(dim=1) + dist_target_to_pred.mean(dim=1)
+    
+    return chamfer.mean()
+
+
+def create_dataloaders(
+    batch_size: int = 8,
+    normalize: bool = True,
+    augment_train: bool = True
+) -> Tuple[DataLoader, DataLoader]:
+    """
+    Create training and validation dataloaders.
+    
+    Args:
+        batch_size: Batch size (keep small due to memory constraints)
+        normalize: Whether to normalize coordinates
+        augment_train: Whether to augment training data
+    
+    Returns:
+        train_loader, val_loader
+    """
+    train_dataset = DentalCrownDataset(
+        'X_trn.npy',
+        'Y_trn.npy',
+        normalize=normalize,
+        augment=augment_train
+    )
+    
+    val_dataset = DentalCrownDataset(
+        'X_val.npy',
+        'Y_val.npy',
+        normalize=normalize,
+        augment=False  # No augmentation for validation
+    )
+    
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=0,  # Set to 0 for debugging, increase for speed
+        pin_memory=True if torch.cuda.is_available() else False
+    )
+    
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=0,
+        pin_memory=True if torch.cuda.is_available() else False
+    )
+    
+    return train_loader, val_loader
+
+
+# Example usage
+if __name__ == "__main__":
+    print("=== Creating Data Loaders ===\n")
+    
+    # Create dataloaders
+    train_loader, val_loader = create_dataloaders(
+        batch_size=4,  # Small batch size due to large point clouds
+        normalize=True,
+        augment_train=True
+    )
+    
+    print(f"Training samples: {len(train_loader.dataset)}")
+    print(f"Validation samples: {len(val_loader.dataset)}")
+    
+    # Test loading a batch
+    print("\n=== Testing Data Loading ===")
+    X_batch, Y_batch = next(iter(train_loader))
+    print(f"X batch shape: {X_batch.shape}")  # (B, 4096, 6)
+    print(f"Y batch shape: {Y_batch.shape}")  # (B, 2048, 6)
+    print(f"X coordinates range: [{X_batch[:, :, :3].min():.2f}, {X_batch[:, :, :3].max():.2f}]")
+    print(f"Y coordinates range: [{Y_batch[:, :, :3].min():.2f}, {Y_batch[:, :, :3].max():.2f}]")
+    
+    # Test Chamfer distance
+    print("\n=== Testing Chamfer Distance ===")
+    # Use only coordinates for chamfer distance
+    X_coords = X_batch[:, :, :3]
+    Y_coords = Y_batch[:, :, :3]
+    
+    # For demonstration, compute distance between X and Y
+    # (In practice, you'd compare predicted Y to ground truth Y)
+    chamfer_dist = chamfer_distance(X_coords, Y_coords)
+    print(f"Chamfer distance (X to Y): {chamfer_dist.item():.4f}")
+    
+    print("\n=== Data Loading Successful! ===")
+    print("\nNext steps:")
+    print("1. Design your model architecture (PointNet, PCN, etc.)")
+    print("2. Set up training loop with Chamfer Distance or EMD loss")
+    print("3. Train and validate your model")
+    print("4. Evaluate on test set and visualize results")
+
