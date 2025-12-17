@@ -36,16 +36,13 @@ class SimplePointNetEncoder(nn.Module):
         super().__init__()
         # Process each point independently
         self.point_mlp = nn.Sequential(
-            nn.Linear(input_dim, 64),
-            # nn.Conv1d(input_dim, 64, kernel_size=1),
+            nn.Conv1d(input_dim, 64, kernel_size=1),
             # nn.BatchNorm1d(64),
             nn.ReLU(),
-            nn.Linear(64, 128),
-            # nn.Conv1d(64, 128, kernel_size=1),
+            nn.Conv1d(64, 128, kernel_size=1),
             # nn.BatchNorm1d(128),
             nn.ReLU(),
-            nn.Linear(128, 256),
-            # nn.Conv1d(128, 256, kernel_size=1),
+            nn.Conv1d(128, 256, kernel_size=1),
             # nn.BatchNorm1d(256),
             nn.ReLU(),
         )
@@ -67,12 +64,12 @@ class SimplePointNetEncoder(nn.Module):
             features: (B, feature_dim) - global feature vector
         """
         # (B, N, 6) -> (B, 6, N)
-        # x = x.transpose(1, 2)
+        x = x.transpose(1, 2)
         # Process each point: (B, N, 6) -> (B, N, 256)
         point_features = self.point_mlp(x)
         
         # Global max pooling: (B, N, 256) -> (B, 256)
-        global_feature, _ = torch.max(point_features, dim=1)
+        global_feature, _ = torch.max(point_features, dim=2)
         
         # Expand to final feature: (B, 256) -> (B, feature_dim)
         features = self.global_mlp(global_feature)
