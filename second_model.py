@@ -12,10 +12,10 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 import torch.nn.functional as F
-from torch.utils.data import Dataset, DataLoader
-from typing import Tuple
+from torch.utils.data import DataLoader
 import matplotlib.pyplot as plt
-from mpl_toolkits.mplot3d import Axes3D
+
+from visualization import visualize_dental_pro
 
 # Import our data processor
 # Note: Make sure process_data.py is in the same directory
@@ -76,46 +76,6 @@ class SimplePointNetEncoder(nn.Module):
         
         return features
 
-
-class SimplePointDecoder(nn.Module):
-    """
-    Simple decoder that generates point clouds from features.
-    Takes feature vector → M points
-    """
-    def __init__(self, feature_dim=1024, output_points=2048, output_dim=6):
-        super().__init__()
-        self.output_points = output_points
-        self.output_dim = output_dim
-        
-        # Generate points from features
-        self.decoder = nn.Sequential(
-            nn.Linear(feature_dim, 512),
-            # nn.BatchNorm1d(512),
-            nn.ReLU(),
-            nn.Linear(512, 1024),
-            # nn.BatchNorm1d(1024),
-            nn.ReLU(),
-            nn.Linear(1024, 2048),
-            # nn.BatchNorm1d(2048),
-            nn.ReLU(),
-            nn.Linear(2048, output_points * output_dim),  # Flattened output
-        )
-    
-    def forward(self, features):
-        """
-        Args:
-            features: (B, feature_dim) - global feature vector
-        Returns:
-            points: (B, M, 6) - generated point cloud
-        """
-        # Generate flattened points: (B, feature_dim) -> (B, M*6)
-        flat_points = self.decoder(features)
-        
-        # Reshape: (B, M*6) -> (B, M, 6)
-        points = flat_points.view(-1, self.output_points, self.output_dim)
-        
-        return points
-
 class FoldingDecoder(nn.Module):
     def __init__(self, feature_dim=1024, output_points=2048, output_dim=6):
         super().__init__()
@@ -147,8 +107,6 @@ class FoldingDecoder(nn.Module):
 
         return folded_points.transpose(1, 2)
 
-
-
 # Creates a 2D grid of NXN points
 def generate_grid(n=45):
     coords = torch.linspace(-1, 1, n)
@@ -160,7 +118,6 @@ def generate_grid(n=45):
 
     return stacked.unsqueeze(0)
 
-
 class SimplePointCloudModel(nn.Module):
     """
     Complete model: Encoder + Decoder
@@ -171,9 +128,6 @@ class SimplePointCloudModel(nn.Module):
         super().__init__()
         self.encoder = SimplePointNetEncoder(input_dim=6, feature_dim=feature_dim)
         self.decoder = FoldingDecoder(feature_dim=feature_dim, output_points=output_points, output_dim=6)
-        # self.decoder = SimplePointDecoder(feature_dim=feature_dim, 
-        #                                  output_points=output_points, 
-        #                                  output_dim=6)
     
     def forward(self, x):
         """
@@ -351,178 +305,6 @@ def validate(model, val_loader, device, return_best_sample=False):
         return avg_loss, (best_X, best_Y_true, best_Y_pred, best_loss)
     return avg_loss
 
-
-def apply_rotate_90_X(coords):
-    """Apply Rotate 90° X transformation: (X, -Z, Y) for better visualization"""
-    transformed = coords.copy()
-    transformed[:, [1, 2]] = coords[:, [2, 1]]
-    transformed[:, 1] *= -1  # -Z becomes Y
-    return transformed
-
-
-def visualize_prediction(X, Y_true, Y_pred, loss, save_path='best_prediction.png'):
-    """
-    Visualize input scene, ground truth tooth, and predicted tooth
-    
-    Args:
-        X: Input scene (4096, 6)
-        Y_true: Ground truth tooth (2048, 6)
-        Y_pred: Predicted tooth (2048, 6)
-        loss: Loss value for this sample
-        save_path: Where to save the visualization
-    """
-    # Extract coordinates only
-    X_coords = X[:, :3]
-    Y_true_coords = Y_true[:, :3]
-    Y_pred_coords = Y_pred[:, :3]
-    
-    # Apply transformation for better visualization (Rotate 90° X)
-    X_coords = apply_rotate_90_X(X_coords)
-    Y_true_coords = apply_rotate_90_X(Y_true_coords)
-    Y_pred_coords = apply_rotate_90_X(Y_pred_coords)
-    
-    # Create figure with 3 subplots
-    fig = plt.figure(figsize=(18, 6))
-    
-    # View angles
-    elev, azim = 30, 45
-    
-    # Plot 1: Input Scene
-    ax1 = fig.add_subplot(131, projection='3d')
-    ax1.scatter(X_coords[:, 0], X_coords[:, 1], X_coords[:, 2],
-               c='lightblue', s=0.5, alpha=0.4)
-    ax1.set_title('Input Scene (X)\n4096 points', fontsize=12)
-    ax1.set_xlabel('X')
-    ax1.set_ylabel('Y')
-    ax1.set_zlabel('Z')
-    ax1.view_init(elev=elev, azim=azim)
-    
-    # Plot 2: Ground Truth Tooth
-    ax2 = fig.add_subplot(132, projection='3d')
-    ax2.scatter(Y_true_coords[:, 0], Y_true_coords[:, 1], Y_true_coords[:, 2],
-               c='green', s=2, alpha=0.8)
-    ax2.set_title(f'Ground Truth Tooth (Y)\n2048 points\nLoss: {loss:.4f}', fontsize=12)
-    ax2.set_xlabel('X')
-    ax2.set_ylabel('Y')
-    ax2.set_zlabel('Z')
-    ax2.view_init(elev=elev, azim=azim)
-    
-    # Plot 3: Predicted Tooth
-    ax3 = fig.add_subplot(133, projection='3d')
-    ax3.scatter(Y_pred_coords[:, 0], Y_pred_coords[:, 1], Y_pred_coords[:, 2],
-               c='red', s=2, alpha=0.8)
-    ax3.set_title('Predicted Tooth (Y_pred)\n2048 points', fontsize=12)
-    ax3.set_xlabel('X')
-    ax3.set_ylabel('Y')
-    ax3.set_zlabel('Z')
-    ax3.view_init(elev=elev, azim=azim)
-    
-    # Set equal aspect ratio for all plots
-    all_coords = np.vstack([X_coords, Y_true_coords, Y_pred_coords])
-    max_range = np.array([
-        all_coords[:, 0].max() - all_coords[:, 0].min(),
-        all_coords[:, 1].max() - all_coords[:, 1].min(),
-        all_coords[:, 2].max() - all_coords[:, 2].min()
-    ]).max() / 2.0
-    
-    mid_x = (all_coords[:, 0].max() + all_coords[:, 0].min()) * 0.5
-    mid_y = (all_coords[:, 1].max() + all_coords[:, 1].min()) * 0.5
-    mid_z = (all_coords[:, 2].max() + all_coords[:, 2].min()) * 0.5
-    
-    for ax in [ax1, ax2, ax3]:
-        ax.set_xlim(mid_x - max_range, mid_x + max_range)
-        ax.set_ylim(mid_y - max_range, mid_y + max_range)
-        ax.set_zlim(mid_z - max_range, mid_z + max_range)
-    
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=150, bbox_inches='tight')
-    print(f"\n✓ Visualization saved to {save_path}")
-    plt.close()
-    
-    # Also create a comparison plot: Ground Truth vs Prediction side by side
-    fig2 = plt.figure(figsize=(12, 6))
-    
-    ax4 = fig2.add_subplot(121, projection='3d')
-    ax4.scatter(Y_true_coords[:, 0], Y_true_coords[:, 1], Y_true_coords[:, 2],
-               c='green', s=2, alpha=0.8, label='Ground Truth')
-    ax4.set_title('Ground Truth Tooth', fontsize=12)
-    ax4.set_xlabel('X')
-    ax4.set_ylabel('Y')
-    ax4.set_zlabel('Z')
-    ax4.view_init(elev=elev, azim=azim)
-    ax4.legend()
-    
-    ax5 = fig2.add_subplot(122, projection='3d')
-    ax5.scatter(Y_pred_coords[:, 0], Y_pred_coords[:, 1], Y_pred_coords[:, 2],
-               c='red', s=2, alpha=0.8, label='Prediction')
-    ax5.set_title(f'Predicted Tooth (Loss: {loss:.4f})', fontsize=12)
-    ax5.set_xlabel('X')
-    ax5.set_ylabel('Y')
-    ax5.set_zlabel('Z')
-    ax5.view_init(elev=elev, azim=azim)
-    ax5.legend()
-    
-    # Set equal aspect ratio
-    for ax in [ax4, ax5]:
-        ax.set_xlim(mid_x - max_range, mid_x + max_range)
-        ax.set_ylim(mid_y - max_range, mid_y + max_range)
-        ax.set_zlim(mid_z - max_range, mid_z + max_range)
-    
-    plt.tight_layout()
-    comparison_path = save_path.replace('.png', '_comparison.png')
-    plt.savefig(comparison_path, dpi=150, bbox_inches='tight')
-    print(f"✓ Comparison visualization saved to {comparison_path}")
-    plt.close()
-
-import open3d as o3d
-
-def visualize_dental_pro(X, Y, sample_idx=0):
-    """
-    Interactive 3D viewer.
-    - Jaw (Context) = Grey
-    - Missing Tooth (Target) = Gold
-    """
-    if torch.is_tensor(X): X = X.cpu().numpy()
-    if torch.is_tensor(Y): Y = Y.cpu().numpy()
-
-    # Get sample
-    x_sample = X[sample_idx]
-    y_sample = Y[sample_idx]
-
-    # --- Create Context Cloud (The Jaw) ---
-    pcd_jaw = o3d.geometry.PointCloud()
-    pcd_jaw.points = o3d.utility.Vector3dVector(x_sample[:, :3])
-    # Use the normals from your dataset!
-    pcd_jaw.normals = o3d.utility.Vector3dVector(x_sample[:, 3:6])
-    pcd_jaw.paint_uniform_color([0.7, 0.7, 0.7]) # Grey
-
-    # --- Create Target Cloud (The Tooth) ---
-    pcd_tooth = o3d.geometry.PointCloud()
-    pcd_tooth.points = o3d.utility.Vector3dVector(y_sample[:, :3])
-
-    # Check shape of Y
-    # Y shape is likely (2025, 3) now
-    has_normals = y_sample.shape[1] >= 6
-    if has_normals:
-        # If we have ground truth normals, use them
-        pcd_tooth.normals = o3d.utility.Vector3dVector(y_sample[:, 3:6])
-    else:
-        # If model only predicts position, estimate normals for visualization
-        # This looks at neighbors to figure out which way "up" is
-        pcd_tooth.estimate_normals(
-            search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.1, max_nn=30)
-        )
-
-    pcd_tooth.paint_uniform_color([1.0, 0.706, 0.0]) # Gold
-
-    # --- Visualize ---
-    # This opens a window. You can rotate with mouse, zoom with scroll.
-    # Press 'N' in the window to see the point normals!
-    o3d.visualization.draw_geometries([pcd_jaw, pcd_tooth], 
-                                      window_name="Dental Point Cloud Check",
-                                      width=800, height=600)
-
-
 def main():
     """Main training loop"""
     print("=== Simple Point Cloud Model Training ===\n")
@@ -633,7 +415,7 @@ def visualize_best_predictions(model, val_loader, device, model_path='best_model
     
     # Get the best sample from validation set
     print("Finding best validation sample...")
-    val_loss, best_sample = validate(model, val_loader, device, return_best_sample=True)
+    _, best_sample = validate(model, val_loader, device, return_best_sample=True)
     X_best, Y_true_best, Y_pred_best, sample_loss = best_sample
     
     print(f"Best sample loss: {sample_loss:.4f}")
@@ -712,9 +494,6 @@ def overfit_test(sample_idx=0, num_repeats=100, num_epochs=100, lr=1e-4):
         normalize=True,
         augment=False  # No augmentation for overfit test
     )
-    
-    # Get original sample for visualization (before normalization)
-    X_original, Y_original = train_dataset.get_sample()
     
     train_loader = DataLoader(
         train_dataset,
@@ -805,25 +584,6 @@ def overfit_test(sample_idx=0, num_repeats=100, num_epochs=100, lr=1e-4):
     X_batch_viz = X_viz[np.newaxis, :, :]
     Y_true_batch_viz = Y_true_viz[np.newaxis, :, :]
     Y_pred_batch_viz = Y_pred_viz[np.newaxis, :, :]
-
-    # # 1. Get original sample (Raw World Coordinates)
-    # # You likely already have this line:
-    # X_original, Y_original = train_dataset.get_sample()
-
-    # # 2. Calculate the stats YOURSELF right here
-    # # Since we are overfitting on this one sample, its own mean/std 
-    # # are the exact stats used to normalize it.
-    # data_mean = np.mean(Y_original, axis=0) # Shape (3,)
-    # data_std = np.std(Y_original, axis=0)   # Shape (3,)
-
-    # # --- 2. De-normalize Function ---
-    # def denormalize(cloud, mean, std):
-    #     # (Batch, Points, 3) * (1, 3) + (1, 3)
-    #     return (cloud * std) + mean
-
-    # # --- 3. Convert to World Space ---
-    # Y_pred_world = denormalize(Y_pred_batch_viz, data_mean[:3], data_std[:3])
-    # Y_true_world = denormalize(Y_true_batch_viz, data_mean, data_std)
     
     # Visualize Ground Truth
     print("=" * 60)
@@ -851,7 +611,7 @@ def overfit_test(sample_idx=0, num_repeats=100, num_epochs=100, lr=1e-4):
     print("    → Try: lower learning rate (1e-5), check normalization, check data loading.")
 
 
-def visualize_only(model_path='best_model.pth', skip_training=True):
+def visualize_only(model_path='best_model.pth', sample_idx=-1, skip_training=True):
     """
     Skip training and just visualize predictions from a saved model.
     
@@ -890,8 +650,33 @@ def visualize_only(model_path='best_model.pth', skip_training=True):
     ).to(device)
     
     # Visualize
-    visualize_best_predictions(model, val_loader, device, model_path=model_path)
-
+    if sample_idx == -1:
+        visualize_best_predictions(model, val_loader, device, model_path=model_path)
+    else:
+        train_dataset = SingleSampleDataset(
+            'X_trn.npy',
+            'Y_trn.npy',
+            sample_idx=sample_idx,
+            num_repeats=5,
+            normalize=True,
+            augment=False  # No augmentation for overfit test
+        )
+        X_sample, Y_sample = train_dataset[0]
+        X_sample = X_sample.unsqueeze(0).to(device)  # Add batch dimension
+        Y_sample = Y_sample.unsqueeze(0).to(device)
+        # Convert to numpy for visualization
+        X_viz = X_sample[0].cpu().numpy()
+        Y_true_viz = Y_sample[0].cpu().numpy()
+        
+        # Prepare for visualize_dental_pro (needs batch dimension)
+        X_batch_viz = X_viz[np.newaxis, :, :]
+        Y_true_batch_viz = Y_true_viz[np.newaxis, :, :]
+        # Visualize Ground Truth
+        print("=" * 60)
+        print("GROUND TRUTH: Jaw (grey) + Missing Tooth (gold)")
+        print("=" * 60)
+        print("Close the window to see the prediction...")
+        visualize_dental_pro(X_batch_viz, Y_true_batch_viz, sample_idx=0)
 
 if __name__ == "__main__":
     import sys
@@ -901,7 +686,8 @@ if __name__ == "__main__":
         if sys.argv[1] == '--visualize-only':
             # Just visualize, skip training
             model_path = sys.argv[2] if len(sys.argv) > 2 else 'best_model.pth'
-            visualize_only(model_path=model_path)
+            sample_idx = int(sys.argv[3]) if len(sys.argv) > 3 else -1
+            visualize_only(model_path=model_path, sample_idx=sample_idx)
         elif sys.argv[1] == '--overfit-test':
             # Run overfitting test
             sample_idx = int(sys.argv[2]) if len(sys.argv) > 2 else 0

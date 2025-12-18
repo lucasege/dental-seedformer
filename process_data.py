@@ -39,6 +39,8 @@ class DentalCrownDataset(Dataset):
         # Load data
         X = np.load(X_path).astype(dtype)
         Y = np.load(Y_path).astype(dtype)
+        for i in range(len(X)):
+            X[i], Y[i] = align_scene_to_tooth(X[i], Y[i])
         
         self.X = X
         self.Y = Y
@@ -72,10 +74,21 @@ class DentalCrownDataset(Dataset):
         if self.normalize:
             X_sample[:, :3] = (X_sample[:, :3] - self.coord_mean) / self.coord_std
             Y_sample[:, :3] = (Y_sample[:, :3] - self.coord_mean) / self.coord_std
+            # Check if distributions are still similar after normalization
+            X_norm_mean = X_sample[:, :3].mean()
+            X_norm_std = X_sample[:, :3].std()
+            Y_norm_mean = Y_sample[:, :3].mean()
+            Y_norm_std = Y_sample[:, :3].std()
+            
+            # Warning thresholds
+            if abs(Y_norm_mean - X_norm_mean) > 1.0:
+                print(f"⚠️  Warning: Y mean ({Y_norm_mean:.2f}) differs from X mean ({X_norm_mean:.2f})")
+            if abs(Y_norm_std - X_norm_std) > 1.0:
+                print(f"⚠️  Warning: Y std ({Y_norm_std:.2f}) differs from X std ({X_norm_std:.2f})")
         
-        # Data augmentation
-        if self.augment:
-            X_sample, Y_sample = self._augment(X_sample, Y_sample)
+        # # Data augmentation # TODO: explore adding back in later
+        # if self.augment:
+        #     X_sample, Y_sample = self._augment(X_sample, Y_sample)
         
         # Convert to torch tensors
         X_tensor = torch.from_numpy(X_sample).float()
@@ -150,6 +163,7 @@ class SingleSampleDataset(Dataset):
         # Get single sample
         self.X_sample = X[sample_idx].copy()
         self.Y_sample = Y[sample_idx].copy()
+        self.X_sample, self.Y_sample = align_scene_to_tooth(self.X_sample, self.Y_sample)
         self.num_repeats = num_repeats
         self.normalize = normalize
         self.augment = augment
@@ -162,6 +176,9 @@ class SingleSampleDataset(Dataset):
             print(f"SingleSampleDataset - Sample {sample_idx}")
             print(f"  Normalization stats - Mean: {self.coord_mean:.2f}, Std: {self.coord_std:.2f}")
             print(f"  Repeating sample {num_repeats} times")
+            # After loading your single sample, check:
+            print(f"X coords mean: {self.X_sample[:, :3].mean()}, std: {self.X_sample[:, :3].std()}")
+            print(f"Y coords mean: {self.Y_sample[:, :3].mean()}, std: {self.Y_sample[:, :3].std()}")
     
     def __len__(self) -> int:
         return self.num_repeats
@@ -302,6 +319,43 @@ def create_dataloaders(
     
     return train_loader, val_loader
 
+def align_scene_to_tooth(X_raw, Y_raw):
+    """
+    X_raw: (N, 3) Input Jaw/Context
+    Y_raw: (M, 3) Target Tooth
+    """
+    
+    # --- 1. SHARED CENTERING (The "Move") ---
+    # We want the TOOTH to be at (0,0,0). 
+    # The Jaw must follow the Tooth relative to that spot.
+    tooth_centroid = np.mean(Y_raw, axis=0)
+    
+    # Subtract the TOOTH'S centroid from BOTH
+    Y_centered = Y_raw - tooth_centroid
+    X_centered = X_raw - tooth_centroid 
+    # Now the tooth is at 0,0,0 and the Jaw is positioned correctly around it (the hole is at 0,0,0)
+
+    # --- 2. CALCULATE ROTATION FROM TOOTH ONLY ---
+    # We only care about aligning the tooth's axes.
+    cov_matrix = np.cov(Y_centered.T)
+    eigenvalues, eigenvectors = np.linalg.eigh(cov_matrix)
+    
+    # Sort largest variance to smallest (Standard PCA)
+    sort_indices = np.argsort(eigenvalues)[::-1]
+    rotation_matrix = eigenvectors[:, sort_indices]
+
+    # --- 3. SHARED ROTATION (The "Spin") ---
+    # Apply the TOOTH's rotation matrix to BOTH
+    Y_aligned = np.dot(Y_centered, rotation_matrix)
+    X_aligned = np.dot(X_centered, rotation_matrix)
+
+    # --- 4. FLIP CHECK ---
+    # If the tooth ended up upside down, flip BOTH
+    if np.mean(Y_aligned[:, 1]) < 0:
+        Y_aligned[:, 1] *= -1
+        X_aligned[:, 1] *= -1
+        
+    return X_aligned, Y_aligned
 
 # Example usage
 if __name__ == "__main__":
