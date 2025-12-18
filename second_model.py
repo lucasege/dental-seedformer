@@ -37,23 +37,23 @@ class SimplePointNetEncoder(nn.Module):
         # Process each point independently
         self.point_mlp = nn.Sequential(
             nn.Conv1d(input_dim, 64, kernel_size=1),
-            # nn.BatchNorm1d(64),
+            nn.BatchNorm1d(64),
             nn.ReLU(),
             nn.Conv1d(64, 128, kernel_size=1),
-            # nn.BatchNorm1d(128),
+            nn.BatchNorm1d(128),
             nn.ReLU(),
             nn.Conv1d(128, 256, kernel_size=1),
-            # nn.BatchNorm1d(256),
+            nn.BatchNorm1d(256),
             nn.ReLU(),
         )
         
         # Global feature extraction (max pooling over all points)
         self.global_mlp = nn.Sequential(
             nn.Linear(256, 512),
-            # nn.BatchNorm1d(512),
+            # nn.LayerNorm(512),   # TODO: test adding this back in later
             nn.ReLU(),
             nn.Linear(512, feature_dim),
-            # nn.BatchNorm1d(feature_dim), # Optional: Normalize the latent vector too
+            # nn.LayerNorm(feature_dim), # Optional: Normalize the latent vector too
         )
     
     def forward(self, x):
@@ -120,18 +120,13 @@ class FoldingDecoder(nn.Module):
     def __init__(self, feature_dim=1024, output_points=2048, output_dim=6):
         super().__init__()
         # TODO: estimate grid size based on output? 
-        # TODO: what is this?
-        # 1. Register the grid as a buffer so it saves with the model state_dict
-        # (Using 'self.grid =' works, but won't be saved to disk)
         self.register_buffer('grid', generate_grid(n=45))
 
         # Folding mlp
         self.folding_mlp = nn.Sequential(
             nn.Conv1d(feature_dim + 2, 512, kernel_size=1),
-            # nn.BatchNorm1d(512),
             nn.ReLU(),
             nn.Conv1d(512, 512, kernel_size=1),
-            # nn.BatchNorm1d(512),
             nn.ReLU(),
             nn.Conv1d(512, 3, kernel_size=1),
         )
@@ -679,7 +674,7 @@ def visualize_best_predictions(model, val_loader, device, model_path='best_model
     print("  Compare the two windows to see how well the model predicted the tooth shape.")
 
 
-def overfit_test(sample_idx=0, num_repeats=100, num_epochs=40, lr=1e-4):
+def overfit_test(sample_idx=0, num_repeats=100, num_epochs=100, lr=1e-4):
     """
     Overfitting test: Train on a single sample to check if model can learn it.
     
@@ -756,6 +751,11 @@ def overfit_test(sample_idx=0, num_repeats=100, num_epochs=40, lr=1e-4):
             
             # Forward pass
             Y_pred = model(X_batch)
+
+            # --- DEBUG PRINTOUT ---
+            # We need to know if the Model and the Target are in the same room.
+            # print(f"Pred Mean: {Y_pred.detach().mean(dim=1)[0].cpu().numpy()}")
+            # print(f"Target Mean: {Y_batch.detach().mean(dim=1)[0].cpu().numpy()}")
             
             # Compute loss
             loss = chamfer_distance_loss(Y_pred[:, :, :3], Y_batch[:, :, :3])
@@ -805,6 +805,25 @@ def overfit_test(sample_idx=0, num_repeats=100, num_epochs=40, lr=1e-4):
     X_batch_viz = X_viz[np.newaxis, :, :]
     Y_true_batch_viz = Y_true_viz[np.newaxis, :, :]
     Y_pred_batch_viz = Y_pred_viz[np.newaxis, :, :]
+
+    # # 1. Get original sample (Raw World Coordinates)
+    # # You likely already have this line:
+    # X_original, Y_original = train_dataset.get_sample()
+
+    # # 2. Calculate the stats YOURSELF right here
+    # # Since we are overfitting on this one sample, its own mean/std 
+    # # are the exact stats used to normalize it.
+    # data_mean = np.mean(Y_original, axis=0) # Shape (3,)
+    # data_std = np.std(Y_original, axis=0)   # Shape (3,)
+
+    # # --- 2. De-normalize Function ---
+    # def denormalize(cloud, mean, std):
+    #     # (Batch, Points, 3) * (1, 3) + (1, 3)
+    #     return (cloud * std) + mean
+
+    # # --- 3. Convert to World Space ---
+    # Y_pred_world = denormalize(Y_pred_batch_viz, data_mean[:3], data_std[:3])
+    # Y_true_world = denormalize(Y_true_batch_viz, data_mean, data_std)
     
     # Visualize Ground Truth
     print("=" * 60)
