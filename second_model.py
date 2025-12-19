@@ -7,6 +7,8 @@ This is a minimal implementation to get you started. It uses:
 - Chamfer Distance loss
 """
 
+import time
+import os
 import numpy as np
 import torch
 import torch.nn as nn
@@ -221,15 +223,38 @@ def chamfer_distance_with_normals(pred_pos, pred_norm, target_pos, target_norm, 
     return chamfer_loss + (lambda_norm * total_norm_loss)
 
 
-def train_one_epoch(model, train_loader, optimizer, device, epoch):
-    """Train for one epoch"""
+def train_one_epoch(model, train_loader, optimizer, device, epoch, profile=False):
+    """
+    Train for one epoch
+    
+    Args:
+        profile: If True, print timing breakdown for each step
+    """
     model.train()
     total_loss = 0.0
     num_batches = 0
+    time_start = time.time()
+    
+    # Use non_blocking=True for faster CPU->GPU transfers when pin_memory is enabled
+    non_blocking = device.type != 'cpu'
+    print(" non_blocking: ", non_blocking)
+    
+    # Timing breakdown (if profiling)
+    data_time = 0.0
+    forward_time = 0.0
+    backward_time = 0.0
     
     for batch_idx, (X_batch, Y_batch) in enumerate(train_loader):
-        X_batch = X_batch.to(device)
-        Y_batch = Y_batch.to(device)
+        if profile:
+            batch_start = time.time()
+        
+        # Move to device with non_blocking for faster transfers
+        X_batch = X_batch.to(device, non_blocking=non_blocking)
+        Y_batch = Y_batch.to(device, non_blocking=non_blocking)
+        
+        if profile:
+            data_time += time.time() - batch_start
+            forward_start = time.time()
         
         # Forward pass
         Y_pred = model(X_batch)
@@ -237,17 +262,44 @@ def train_one_epoch(model, train_loader, optimizer, device, epoch):
         # Compute loss (only on coordinates, not normals)
         loss = chamfer_distance_loss(Y_pred[:, :, :3], Y_batch[:, :, :3])
         
+        if profile:
+            forward_time += time.time() - forward_start
+            backward_start = time.time()
+        
         # Backward pass
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
         
-        total_loss += loss.item()
+        if profile:
+            backward_time += time.time() - backward_start
+        
+        total_loss += loss.detach().item()
         num_batches += 1
         
-        if batch_idx % 10 == 0:
-            print(f"  Batch {batch_idx}/{len(train_loader)}, Loss: {loss.item():.4f}")
+        # Print profiling info every 10 batches
+        if profile and batch_idx % 10 == 0:
+            print(f"  Batch {batch_idx}: Data={data_time/(batch_idx+1):.3f}s, "
+                  f"Forward={forward_time/(batch_idx+1):.3f}s, "
+                  f"Backward={backward_time/(batch_idx+1):.3f}s")
+        
+        # if batch_idx % 10 == 0:
+        #     print(f"  Batch {batch_idx}/{len(train_loader)}, Loss: {loss.item():.4f}")
     
+    time_end = time.time()
+    total_time = time_end - time_start
+    
+    if profile:
+        print(f"  Timing breakdown: Data={data_time:.2f}s ({data_time/total_time*100:.1f}%), "
+              f"Forward={forward_time:.2f}s ({forward_time/total_time*100:.1f}%), "
+              f"Backward={backward_time:.2f}s ({backward_time/total_time*100:.1f}%)")
+    
+    print(f"Time taken for epoch {epoch}: {total_time:.2f} seconds")
+    avg_loss = total_loss / num_batches
+    return avg_loss
+    
+    time_end = time.time()
+    print(f"Time taken for epoch {epoch}: {time_end - time_start:.2f} seconds")
     avg_loss = total_loss / num_batches
     return avg_loss
 
@@ -273,9 +325,11 @@ def validate(model, val_loader, device, return_best_sample=False):
     best_Y_pred = None
     
     with torch.no_grad():
+        # Use non_blocking for faster transfers
+        non_blocking = device.type != 'cpu'
         for X_batch, Y_batch in val_loader:
-            X_batch = X_batch.to(device)
-            Y_batch = Y_batch.to(device)
+            X_batch = X_batch.to(device, non_blocking=non_blocking)
+            Y_batch = Y_batch.to(device, non_blocking=non_blocking)
             
             Y_pred = model(X_batch)
             batch_loss = chamfer_distance_loss(Y_pred[:, :, :3], Y_batch[:, :, :3])
@@ -295,7 +349,7 @@ def validate(model, val_loader, device, return_best_sample=False):
                         best_Y_true = Y_batch[i].cpu().numpy()
                         best_Y_pred = Y_pred[i].cpu().numpy()
             
-            total_loss += batch_loss.item()
+            total_loss += batch_loss.detach().item()
             num_batches += 1
             num_samples += X_batch.shape[0]
     
@@ -309,39 +363,53 @@ def main():
     """Main training loop"""
     print("=== Simple Point Cloud Model Training ===\n")
     
-    # Check for GPU
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    # Check for GPU - prioritize MPS (Apple Silicon) > CUDA > CPU
+    if torch.backends.mps.is_available():
+        device = torch.device('mps')
+    elif torch.cuda.is_available():
+        device = torch.device('cuda')
+    else:
+        device = torch.device('cpu')
     print(f"Using device: {device}\n")
     
     # Create datasets
     print("Loading data...")
     train_dataset = DentalCrownDataset(
-        'X_trn.npy',
-        'Y_trn.npy',
-        normalize=True,
+        'processed_data/X_trn.npy',
+        'processed_data/Y_trn.npy',
+        normalize=False,
         augment=True  # Augment training data
     )
     
     val_dataset = DentalCrownDataset(
-        'X_val.npy',
-        'Y_val.npy',
-        normalize=True,
+        'processed_data/X_val.npy',
+        'processed_data/Y_val.npy',
+        normalize=False,
         augment=False  # No augmentation for validation
     )
     
-    # Create data loaders
+    num_workers = min(4, os.cpu_count() or 1)  # Use up to 4 workers, or CPU count if less
+    print(" num_workers: ", num_workers)
+    
+    # None of these others really seem to matter (num workers, persistent workers, prefetch factor)
     train_loader = DataLoader(
         train_dataset,
-        batch_size=4,  # Small batch due to large point clouds
+        batch_size=16,  # Small batch due to large point clouds
         shuffle=True,
-        num_workers=0
+        num_workers=num_workers,  # Parallel data loading - adjust based on CPU cores
+        pin_memory=True if device.type != 'cpu' and device.type != 'mps' else False,  # Not supported on MPS unfortunately
+        persistent_workers=True if (device.type != 'cpu' and num_workers > 0) else False,  # Keep workers alive
+        prefetch_factor=2 if num_workers > 0 else None  # Prefetch batches to reduce waiting
     )
     
     val_loader = DataLoader(
         val_dataset,
-        batch_size=4,
+        batch_size=16,
         shuffle=False,
-        num_workers=0
+        num_workers=num_workers,
+        pin_memory=True if device.type != 'cpu' and device.type != 'mps' else False, # Not supported on MPS unfortunately
+        persistent_workers=True if (device.type != 'cpu' and num_workers > 0) else False,
+        prefetch_factor=2 if num_workers > 0 else None
     )
     
     # Create model
@@ -357,19 +425,33 @@ def main():
     print(f"Model parameters: {num_params:,}")
     
     # Setup optimizer
-    optimizer = optim.Adam(model.parameters(), lr=0.001)
+    optimizer = optim.Adam(model.parameters(), lr=0.004)
     
     # Training loop
     num_epochs = 10
     print(f"\n=== Training for {num_epochs} epochs ===\n")
+    print("Performance optimizations enabled:")
+    print(f"  - Device: {device}")
+    print(f"  - DataLoader workers: {num_workers}")
+    print(f"  - Pin memory: {train_loader.pin_memory}")
+    print(f"  - GPU-based augmentation: Enabled")
+    print(f"  - Non-blocking transfers: {device.type != 'cpu'}\n")
     
     best_val_loss = float('inf')
+    
+    # Enable profiling on first epoch to identify bottlenecks
+    profile_first_epoch = True
     
     for epoch in range(num_epochs):
         print(f"Epoch {epoch+1}/{num_epochs}")
         
-        # Train
-        train_loss = train_one_epoch(model, train_loader, optimizer, device, epoch)
+        # Train (with GPU-based augmentation)
+        # Profile first epoch to see timing breakdown
+        train_loss = train_one_epoch(
+            model, train_loader, optimizer, device, epoch, 
+            profile=(profile_first_epoch and epoch == 0)
+        )
+        profile_first_epoch = False  # Only profile first epoch
         print(f"  Train Loss: {train_loss:.4f}")
         
         # Validate (on last epoch, also get best sample)
@@ -480,8 +562,13 @@ def overfit_test(sample_idx=0, num_repeats=100, num_epochs=100, lr=1e-4):
     print("\nThis test checks if your model can learn a single sample.")
     print("If it can't overfit, there's likely a bug.\n")
     
-    # Check for GPU
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    # Check for GPU - prioritize MPS (Apple Silicon) > CUDA > CPU
+    if torch.backends.mps.is_available():
+        device = torch.device('mps')
+    elif torch.cuda.is_available():
+        device = torch.device('cuda')
+    else:
+        device = torch.device('cpu')
     print(f"Using device: {device}\n")
     
     # Create single sample dataset
@@ -621,8 +708,13 @@ def visualize_only(model_path='best_model.pth', sample_idx=-1, skip_training=Tru
     """
     print("=== Visualization Only Mode ===\n")
     
-    # Check for GPU
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    # Check for GPU - prioritize MPS (Apple Silicon) > CUDA > CPU
+    if torch.backends.mps.is_available():
+        device = torch.device('mps')
+    elif torch.cuda.is_available():
+        device = torch.device('cuda')
+    else:
+        device = torch.device('cpu')
     print(f"Using device: {device}\n")
     
     # Create validation dataset only (no training needed)
@@ -653,6 +745,15 @@ def visualize_only(model_path='best_model.pth', sample_idx=-1, skip_training=Tru
     if sample_idx == -1:
         visualize_best_predictions(model, val_loader, device, model_path=model_path)
     else:
+        # Load model weights
+        try:
+            model.load_state_dict(torch.load(model_path))
+            print(f"✓ Loaded model from {model_path}")
+        except FileNotFoundError:
+            print(f"⚠ Warning: {model_path} not found. Using current model state.")
+        
+        model.eval()
+    
         train_dataset = SingleSampleDataset(
             'X_trn.npy',
             'Y_trn.npy',
@@ -663,10 +764,11 @@ def visualize_only(model_path='best_model.pth', sample_idx=-1, skip_training=Tru
         )
         X_sample, Y_sample = train_dataset[0]
         X_sample = X_sample.unsqueeze(0).to(device)  # Add batch dimension
+        Y_pred = model(X_sample)
         Y_sample = Y_sample.unsqueeze(0).to(device)
         # Convert to numpy for visualization
-        X_viz = X_sample[0].cpu().numpy()
-        Y_true_viz = Y_sample[0].cpu().numpy()
+        X_viz = X_sample[0].cpu().detach().numpy().astype(np.float64)
+        Y_true_viz = Y_sample[0].cpu().detach().numpy().astype(np.float64)
         
         # Prepare for visualize_dental_pro (needs batch dimension)
         X_batch_viz = X_viz[np.newaxis, :, :]
@@ -677,6 +779,21 @@ def visualize_only(model_path='best_model.pth', sample_idx=-1, skip_training=Tru
         print("=" * 60)
         print("Close the window to see the prediction...")
         visualize_dental_pro(X_batch_viz, Y_true_batch_viz, sample_idx=0)
+
+        # Visualize Prediction
+        # Y_pred has shape (1, 2048, 6), remove batch dim then convert to numpy
+        Y_pred_viz = Y_pred[0].cpu().detach().numpy()  # (2048, 6)
+        # Ensure float64 for Open3D compatibility
+        Y_pred_viz = Y_pred_viz.astype(np.float64)
+        # Add batch dimension back for visualize_dental_pro
+        Y_pred_batch_viz = Y_pred_viz[np.newaxis, :, :]  # (1, 2048, 6)
+        print("\n" + "=" * 60)
+        print("PREDICTION: Jaw (grey) + Predicted Tooth (gold)")
+        print("=" * 60)
+        print("Close the window when done...")
+        visualize_dental_pro(X_batch_viz, Y_pred_batch_viz, sample_idx=0)
+
+
 
 if __name__ == "__main__":
     import sys

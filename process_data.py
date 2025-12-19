@@ -11,6 +11,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset, DataLoader
 from typing import Tuple, Optional
+import os
 
 class DentalCrownDataset(Dataset):
     """
@@ -36,27 +37,24 @@ class DentalCrownDataset(Dataset):
             dtype: Data type to use ('float32' or 'float16')
             augment: Whether to apply data augmentation
         """
-        # Load data
-        X = np.load(X_path).astype(dtype)
-        Y = np.load(Y_path).astype(dtype)
-        for i in range(len(X)):
-            X[i], Y[i] = align_scene_to_tooth(X[i], Y[i])
-        
-        self.X = X
-        self.Y = Y
         self.normalize = normalize
         self.augment = augment
+        self.data = []
+        X = np.load(X_path).astype(dtype)
+        Y = np.load(Y_path).astype(dtype)
+        self.X = X
+        self.Y = Y
         
-        # Compute normalization statistics from training data
-        if normalize:
-            # Use global statistics across all samples
-            self.coord_mean = X[:, :, :3].mean()
-            self.coord_std = X[:, :, :3].std()
-            # Alternative: normalize per sample (uncomment if preferred)
-            # self.coord_mean = X[:, :, :3].mean(axis=(0, 1), keepdims=True)
-            # self.coord_std = X[:, :, :3].std(axis=(0, 1), keepdims=True)
+        # # Compute normalization statistics from training data
+        # if normalize:
+        #     # Use global statistics across all samples
+        #     # self.coord_mean = X[:, :, :3].mean()
+        #     # self.coord_std = X[:, :, :3].std()
+        #     # Alternative: normalize per sample (uncomment if preferred)
+        #     self.coord_mean = X[:, :, :3].mean(axis=(0, 1), keepdims=True)
+        #     self.coord_std = X[:, :, :3].std(axis=(0, 1), keepdims=True)
             
-            print(f"Normalization stats - Mean: {self.coord_mean:.2f}, Std: {self.coord_std:.2f}")
+        #     print(f"Normalization stats - Mean: {self.coord_mean:.2f}, Std: {self.coord_std:.2f}")
     
     def __len__(self) -> int:
         return len(self.X)
@@ -69,26 +67,35 @@ class DentalCrownDataset(Dataset):
         """
         X_sample = self.X[idx].copy()
         Y_sample = self.Y[idx].copy()
-        
-        # Normalize coordinates (not normals)
-        if self.normalize:
-            X_sample[:, :3] = (X_sample[:, :3] - self.coord_mean) / self.coord_std
-            Y_sample[:, :3] = (Y_sample[:, :3] - self.coord_mean) / self.coord_std
-            # Check if distributions are still similar after normalization
-            X_norm_mean = X_sample[:, :3].mean()
-            X_norm_std = X_sample[:, :3].std()
-            Y_norm_mean = Y_sample[:, :3].mean()
-            Y_norm_std = Y_sample[:, :3].std()
+        # Can normalize if data is not already normalized
+        # # Normalize coordinates (not normals)
+        # if self.normalize:
+        #     X_sample, Y_sample = align_scene_to_tooth(X_sample, Y_sample)
+        #     # STEP 1: CENTER (Decision: Anchor to the Tooth)
+        #     # We want the tooth to be the center of the universe.
+        #     centroid = np.mean(Y_sample[:, :3], axis=0)
             
-            # Warning thresholds
-            if abs(Y_norm_mean - X_norm_mean) > 1.0:
-                print(f"⚠️  Warning: Y mean ({Y_norm_mean:.2f}) differs from X mean ({X_norm_mean:.2f})")
-            if abs(Y_norm_std - X_norm_std) > 1.0:
-                print(f"⚠️  Warning: Y std ({Y_norm_std:.2f}) differs from X std ({X_norm_std:.2f})")
+        #     # Apply centering to both
+        #     X_centered = X_sample[:, :3] - centroid
+        #     Y_centered = Y_sample[:, :3] - centroid
+            
+        #     # STEP 2: SCALE (Decision: Fit EVERYTHING in the box)
+        #     # We calculate the radius of the Jaw and the Tooth independently.
+        #     # We assume centered at 0,0,0 now.
+        #     r_x = np.max(np.sqrt(np.sum(X_centered**2, axis=1)))
+        #     r_y = np.max(np.sqrt(np.sum(Y_centered**2, axis=1)))
+            
+        #     # We pick the larger radius. This ensures that even the 
+        #     # widest part of the jaw is shrunk down to <= 1.0
+        #     scale = max(r_x, r_y)
+            
+        #     # Apply scaling
+        #     X_sample[:, :3] = X_centered / scale
+        #     Y_sample[:, :3] = Y_centered / scale
         
-        # # Data augmentation # TODO: explore adding back in later
-        # if self.augment:
-        #     X_sample, Y_sample = self._augment(X_sample, Y_sample)
+        # Data augmentation
+        if self.augment:
+            X_sample, Y_sample = self._augment(X_sample, Y_sample)
         
         # Convert to torch tensors
         X_tensor = torch.from_numpy(X_sample).float()
@@ -99,8 +106,8 @@ class DentalCrownDataset(Dataset):
     def _augment(self, X: np.ndarray, Y: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Apply random augmentation to point clouds"""
         # Random rotation around Z-axis (vertical)
-        angle = np.random.uniform(0, 2 * np.pi)
-        cos_a, sin_a = np.cos(angle), np.sin(angle)
+        theta = np.random.uniform(-np.radians(15), np.radians(15))
+        cos_a, sin_a = np.cos(theta), np.sin(theta)
         rotation_matrix = np.array([
             [cos_a, -sin_a, 0],
             [sin_a, cos_a, 0],
@@ -357,8 +364,150 @@ def align_scene_to_tooth(X_raw, Y_raw):
         
     return X_aligned, Y_aligned
 
+def move_and_normalize_scene(
+    X_trn_path: str = 'X_trn.npy',
+    Y_trn_path: str = 'Y_trn.npy',
+    X_val_path: str = 'X_val.npy',
+    Y_val_path: str = 'Y_val.npy',
+    output_dir: str = 'processed_data',
+    dtype: str = 'float32'
+):
+    """
+    Process all training and validation data by:
+    1. Aligning scenes to teeth using align_scene_to_tooth
+    2. Normalizing coordinates (centering to tooth centroid, scaling to fit in [-1, 1])
+    
+    Args:
+        X_trn_path: Path to training X numpy file
+        Y_trn_path: Path to training Y numpy file
+        X_val_path: Path to validation X numpy file
+        Y_val_path: Path to validation Y numpy file
+        output_dir: Directory to save processed data
+        dtype: Data type to use ('float32' or 'float16')
+    
+    Returns:
+        Tuple of (X_trn_processed, Y_trn_processed, X_val_processed, Y_val_processed)
+    """
+    # Create output directory if it doesn't exist
+    os.makedirs(output_dir, exist_ok=True)
+    
+    # Load all data
+    print("Loading data...")
+    X_trn = np.load(X_trn_path).astype(dtype)
+    Y_trn = np.load(Y_trn_path).astype(dtype)
+    X_val = np.load(X_val_path).astype(dtype)
+    Y_val = np.load(Y_val_path).astype(dtype)
+    
+    print(f"Training samples: {len(X_trn)}")
+    print(f"Validation samples: {len(X_val)}")
+    
+    # Process training data
+    print("\nProcessing training data...")
+    X_trn_processed = []
+    Y_trn_processed = []
+    
+    for i in range(len(X_trn)):
+        if (i + 1) % 100 == 0:
+            print(f"  Processing sample {i + 1}/{len(X_trn)}")
+        
+        X_sample = X_trn[i].copy()
+        Y_sample = Y_trn[i].copy()
+        
+        # Align scene to tooth
+        X_sample, Y_sample = align_scene_to_tooth(X_sample, Y_sample)
+        
+        # Normalize coordinates (same as in __getitem__)
+        # STEP 1: CENTER (Anchor to the Tooth)
+        centroid = np.mean(Y_sample[:, :3], axis=0)
+        
+        # Apply centering to both
+        X_centered = X_sample[:, :3] - centroid
+        Y_centered = Y_sample[:, :3] - centroid
+        
+        # STEP 2: SCALE (Fit EVERYTHING in the box)
+        r_x = np.max(np.sqrt(np.sum(X_centered**2, axis=1)))
+        r_y = np.max(np.sqrt(np.sum(Y_centered**2, axis=1)))
+        
+        # Pick the larger radius
+        scale = max(r_x, r_y)
+        
+        # Apply scaling
+        X_sample[:, :3] = X_centered / scale
+        Y_sample[:, :3] = Y_centered / scale
+        
+        X_trn_processed.append(X_sample)
+        Y_trn_processed.append(Y_sample)
+    
+    # Process validation data
+    print("\nProcessing validation data...")
+    X_val_processed = []
+    Y_val_processed = []
+    
+    for i in range(len(X_val)):
+        if (i + 1) % 100 == 0:
+            print(f"  Processing sample {i + 1}/{len(X_val)}")
+        
+        X_sample = X_val[i].copy()
+        Y_sample = Y_val[i].copy()
+        
+        # Align scene to tooth
+        X_sample, Y_sample = align_scene_to_tooth(X_sample, Y_sample)
+        
+        # Normalize coordinates (same as in __getitem__)
+        # STEP 1: CENTER (Anchor to the Tooth)
+        centroid = np.mean(Y_sample[:, :3], axis=0)
+        
+        # Apply centering to both
+        X_centered = X_sample[:, :3] - centroid
+        Y_centered = Y_sample[:, :3] - centroid
+        
+        # STEP 2: SCALE (Fit EVERYTHING in the box)
+        r_x = np.max(np.sqrt(np.sum(X_centered**2, axis=1)))
+        r_y = np.max(np.sqrt(np.sum(Y_centered**2, axis=1)))
+        
+        # Pick the larger radius
+        scale = max(r_x, r_y)
+        
+        # Apply scaling
+        X_sample[:, :3] = X_centered / scale
+        Y_sample[:, :3] = Y_centered / scale
+        
+        X_val_processed.append(X_sample)
+        Y_val_processed.append(Y_sample)
+    
+    # Convert to numpy arrays
+    X_trn_processed = np.array(X_trn_processed, dtype=dtype)
+    Y_trn_processed = np.array(Y_trn_processed, dtype=dtype)
+    X_val_processed = np.array(X_val_processed, dtype=dtype)
+    Y_val_processed = np.array(Y_val_processed, dtype=dtype)
+    
+    # Save processed data
+    print(f"\nSaving processed data to {output_dir}/...")
+    np.save(os.path.join(output_dir, 'X_trn.npy'), X_trn_processed)
+    np.save(os.path.join(output_dir, 'Y_trn.npy'), Y_trn_processed)
+    np.save(os.path.join(output_dir, 'X_val.npy'), X_val_processed)
+    np.save(os.path.join(output_dir, 'Y_val.npy'), Y_val_processed)
+    
+    print("Processing complete!")
+    print(f"  X_trn shape: {X_trn_processed.shape}")
+    print(f"  Y_trn shape: {Y_trn_processed.shape}")
+    print(f"  X_val shape: {X_val_processed.shape}")
+    print(f"  Y_val shape: {Y_val_processed.shape}")
+    
+    # Print coordinate ranges to verify normalization
+    print(f"\nCoordinate ranges (should be roughly in [-1, 1]):")
+    print(f"  X_trn: [{X_trn_processed[:, :, :3].min():.4f}, {X_trn_processed[:, :, :3].max():.4f}]")
+    print(f"  Y_trn: [{Y_trn_processed[:, :, :3].min():.4f}, {Y_trn_processed[:, :, :3].max():.4f}]")
+    print(f"  X_val: [{X_val_processed[:, :, :3].min():.4f}, {X_val_processed[:, :, :3].max():.4f}]")
+    print(f"  Y_val: [{Y_val_processed[:, :, :3].min():.4f}, {Y_val_processed[:, :, :3].max():.4f}]")
+    
+    return X_trn_processed, Y_trn_processed, X_val_processed, Y_val_processed
+
+
 # Example usage
 if __name__ == "__main__":
+    move_and_normalize_scene()
+    pass
     print("=== Creating Data Loaders ===\n")
     
     # Create dataloaders
