@@ -23,7 +23,16 @@
     Transformers also make self attention scalable and trainable by parallelizing across multiple "heads" so you can have many heads of attention that all run in parallel and then only communicate for the sharing of relationship data.
 - [X] Run through Andrej's implementation of GPT
     Very useful demo, made a lot of things clear on how self attention and transformers work and also how things like pretraining vs. fine tuning work (pretraining is learning the weights for the decoder to just generate text, fine tuning is then taking this decoder network and making it work as an AI assistant). Also some useful context in the video on how to do this all efficiently (using matrix multiplication and parallelizing as much as possible across both the batch dimension and also across input dimensions).
-- [ ] Simplify current model(s).py and understand the entire loop (training, batching, validation, data ingestion, etc.) end to end so I can reproduce it
+- [X] Simplify current model(s).py and understand the entire loop (training, batching, validation, data ingestion, etc.) end to end so I can reproduce it
     Almost done -- I'd like to do this end to end by myself so I know for sure I understand it.
-- [ ] Implement basic transformer with self attention in a 3D modeling scheme
-- [ ] Build some model components from scratch so I can get familiar with the np / torch semantics
+    Feeling good, this all feels more familiar now (load data, normalize/pre-process, run training loop (model.train, go over each batch, zero out gradients, get prediction, calculate loss, optimize, go) and validation loop (eval, same thing) and then save the best model and do something with it).
+- [X] Implement basic transformer with self attention in a 3D modeling scheme
+    Done! Still need to tune the loss and eventually the encoder (and cross attention), but it's good on shapes right now, but still needs better setup to actually get good outputs.
+- [X] Build some model components from scratch so I can get familiar with the np / torch semantics
+    Getting better here.
+- [X] Check that my overfitting code is good (should I be passing in an entire batch or just a batch full of 1 sample like I believe I currently do? Am I passing in the right data? It feels wrong that my output is so bad)
+    Passing in a batch of repeats is fine, that works. I had to fix the normalization part and now it's better. The model is still not really overfitting correctly -- it's in the right space but not really splitting out like I sohuld. I should try to upgrade my loss fn.
+
+Dec 24:
+- [ ] Implement better loss function (e.g. repulsion), it should be simple to understand and incorporate.
+- [ ] Do the other gemini suggestions (check normalization vs. values, check initial seeds are reasonable, etc.)

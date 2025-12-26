@@ -170,22 +170,22 @@ class SingleSampleDataset(Dataset):
         # Get single sample
         self.X_sample = X[sample_idx].copy()
         self.Y_sample = Y[sample_idx].copy()
-        self.X_sample, self.Y_sample = align_scene_to_tooth(self.X_sample, self.Y_sample)
+        # self.X_sample, self.Y_sample = align_scene_to_tooth(self.X_sample, self.Y_sample)
         self.num_repeats = num_repeats
         self.normalize = normalize
         self.augment = augment
         
         # Compute normalization statistics from the single sample
-        if normalize:
-            # Use statistics from this single sample
-            self.coord_mean = self.X_sample[:, :3].mean()
-            self.coord_std = self.X_sample[:, :3].std()
-            print(f"SingleSampleDataset - Sample {sample_idx}")
-            print(f"  Normalization stats - Mean: {self.coord_mean:.2f}, Std: {self.coord_std:.2f}")
-            print(f"  Repeating sample {num_repeats} times")
-            # After loading your single sample, check:
-            print(f"X coords mean: {self.X_sample[:, :3].mean()}, std: {self.X_sample[:, :3].std()}")
-            print(f"Y coords mean: {self.Y_sample[:, :3].mean()}, std: {self.Y_sample[:, :3].std()}")
+        # if normalize:
+        #     # Use statistics from this single sample
+        #     self.coord_mean = self.X_sample[:, :3].mean()
+        #     self.coord_std = self.X_sample[:, :3].std()
+        #     print(f"SingleSampleDataset - Sample {sample_idx}")
+        #     print(f"  Normalization stats - Mean: {self.coord_mean:.2f}, Std: {self.coord_std:.2f}")
+        #     print(f"  Repeating sample {num_repeats} times")
+        #     # After loading your single sample, check:
+        #     print(f"X coords mean: {self.X_sample[:, :3].mean()}, std: {self.X_sample[:, :3].std()}")
+        #     print(f"Y coords mean: {self.Y_sample[:, :3].mean()}, std: {self.Y_sample[:, :3].std()}")
     
     def __len__(self) -> int:
         return self.num_repeats
@@ -199,9 +199,9 @@ class SingleSampleDataset(Dataset):
         Y_sample = self.Y_sample.copy()
         
         # Normalize coordinates (not normals)
-        if self.normalize:
-            X_sample[:, :3] = (X_sample[:, :3] - self.coord_mean) / self.coord_std
-            Y_sample[:, :3] = (Y_sample[:, :3] - self.coord_mean) / self.coord_std
+        # if self.normalize:
+        #     X_sample[:, :3] = (X_sample[:, :3] - self.coord_mean) / self.coord_std
+        #     Y_sample[:, :3] = (Y_sample[:, :3] - self.coord_mean) / self.coord_std
         
         # Data augmentation (usually False for overfit test, but option available)
         if self.augment:

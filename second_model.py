@@ -103,8 +103,11 @@ class FoldingDecoder(nn.Module):
         # B x 2 x num_points
         new_grid = self.grid.expand(B, -1, -1)
 
+        # B X (feature_dim + 2) x num_points
         concatted = torch.cat([expanded_features, new_grid], dim=1)
 
+        # B x 3 x num_points
+        # This puts channels second, which is more familiar with this processing method
         folded_points = self.folding_mlp(concatted)
 
         return folded_points.transpose(1, 2)
