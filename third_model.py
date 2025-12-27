@@ -45,6 +45,7 @@ def visualize_predictions(model_path='best_seedformer.pth', sample_idx=-1):
     val_dataset = DentalCrownDataset(
         'processed_data/X_val.npy',
         'processed_data/Y_val.npy',
+        'processed_data/Y_val_seeds.npy',
         normalize=False,
         augment=False
     )
@@ -82,9 +83,10 @@ def visualize_predictions(model_path='best_seedformer.pth', sample_idx=-1):
         best_Y_pred_seeds = None
         
         with torch.no_grad():
-            for X_batch, Y_batch in val_loader:
+            for X_batch, Y_batch, seeds_batch in val_loader:
                 X_batch = X_batch.to(device)
                 Y_batch = Y_batch.to(device)
+                seeds_batch = seeds_batch.to(device)
                 
                 outputs = model(X_batch)  # (B, 2048, 3)
                 outputs_final = outputs['final']
@@ -104,7 +106,7 @@ def visualize_predictions(model_path='best_seedformer.pth', sample_idx=-1):
                     target_norm = target[:, :, 3:]
                     
                     # Compute loss components for this sample (matching training loop)
-                    sample_loss_pos, _, _ = loss_fn(sample, target_pos)
+                    sample_loss_pos, _, _ = loss_fn(sample, target_pos, seeds_batch[i:i+1, :, :])
                     sample_loss_repulsion = loss_fn.get_repulsion_loss(pred_pos, k=4, h=REPULSION_RADIUS)
                     sample_loss_norm = loss_fn.cosine_loss(pred_norm, target_norm)
                     
@@ -197,8 +199,8 @@ def main():
         "prefetch_factor": 2
     }
 
-    train_dataset = DentalCrownDataset('processed_data/X_trn.npy', 'processed_data/Y_trn.npy', normalize=False, augment=True)
-    val_dataset = DentalCrownDataset('processed_data/X_val.npy', 'processed_data/Y_val.npy', normalize=False, augment=False)
+    train_dataset = DentalCrownDataset('processed_data/X_trn.npy', 'processed_data/Y_trn.npy','processed_data/Y_trn_seeds.npy', normalize=False, augment=True)
+    val_dataset = DentalCrownDataset('processed_data/X_val.npy', 'processed_data/Y_val.npy', 'processed_data/Y_val_seeds.npy', normalize=False, augment=False)
 
     train_loader = DataLoader(train_dataset, batch_size=8, shuffle=True, **loader_kwargs)
     val_loader = DataLoader(val_dataset, batch_size=8, shuffle=False, **loader_kwargs)
@@ -219,8 +221,8 @@ def main():
         # tqdm creates a nice progress bar
         pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{NUM_EPOCHS} [Train]")
         
-        for X_batch, Y_batch in pbar:
-            X_batch, Y_batch = X_batch.to(device), Y_batch.to(device)
+        for X_batch, Y_batch, seeds_batch in pbar:
+            X_batch, Y_batch, seeds_batch = X_batch.to(device), Y_batch.to(device), seeds_batch.to(device)
             
             optimizer.zero_grad()
             Y_pred = model(X_batch)
@@ -230,8 +232,7 @@ def main():
             target_pos = Y_batch[:, :, :3]
             target_norm = Y_batch[:, :, 3:] 
             
-            # Slice :3 just in case data has normals
-            total_loss_pos, _, _ = loss_fn(Y_pred, target_pos)
+            total_loss_pos, _, _ = loss_fn(Y_pred, target_pos, seeds_batch)
 
             # Only apply repulsion to the FINAL output
             loss_repulsion = loss_fn.get_repulsion_loss(pred_pos, k=4, h=REPULSION_RADIUS) 
@@ -254,8 +255,8 @@ def main():
         total_val_loss = 0.0
         
         with torch.no_grad(): # Save memory (Critical!)
-            for X_batch, Y_batch in tqdm(val_loader, desc=f"Epoch {epoch+1}/{NUM_EPOCHS} [Val]"):
-                X_batch, Y_batch = X_batch.to(device), Y_batch.to(device)
+            for X_batch, Y_batch, seeds_batch in tqdm(val_loader, desc=f"Epoch {epoch+1}/{NUM_EPOCHS} [Val]"):
+                X_batch, Y_batch, seeds_batch = X_batch.to(device), Y_batch.to(device), seeds_batch.to(device)
                 
                 Y_pred = model(X_batch)
                 pred_pos = Y_pred['final'][:, :, :3]  # First 3 = XYZ
@@ -265,7 +266,7 @@ def main():
                 target_norm = Y_batch[:, :, 3:] 
             
                 # Slice :3 just in case data has normals
-                total_loss_pos, _, _ = loss_fn(Y_pred, target_pos)
+                total_loss_pos, _, _ = loss_fn(Y_pred, target_pos, seeds_batch)
 
                 # Only apply repulsion to the FINAL output
                 loss_repulsion = loss_fn.get_repulsion_loss(pred_pos, k=4, h=REPULSION_RADIUS) 

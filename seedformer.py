@@ -118,10 +118,11 @@ class SeedFormerLoss(nn.Module):
         # 3. Loss = 1 - cosine (range 0 to 2)
         return torch.mean(1 - cosine)
 
-    def forward(self, outputs, targets):
+    def forward(self, outputs, targets, seeds_targets):
         """
         outputs: dict containing 'seeds' (B, 64, 3) and 'final' (B, 2048, 3)
         targets: ground truth (B, 2048, 3)
+        seeds_targets: ground truth seeds (B, 64, 3)
         """
         
         # 1. Loss on Final Output (The Standard Exam)
@@ -131,16 +132,16 @@ class SeedFormerLoss(nn.Module):
         # We need to compare 64 seeds to the Ground Truth.
         # But we must pick the BEST 64 points from GT to compare against.
         
-        # Use FPS to sample 64 points from the Ground Truth
-        # (B, 64) indices
-        fps_idx = farthest_point_sample(targets, npoint=64) 
+        # # Use FPS to sample 64 points from the Ground Truth
+        # # (B, 64) indices
+        # fps_idx = farthest_point_sample(targets, npoint=64) 
         
-        # Gather the actual coordinates
-        # (B, 64, 3)
-        target_seeds = index_points(targets, fps_idx) 
+        # # Gather the actual coordinates
+        # # (B, 64, 3)
+        # target_seeds = index_points(targets, fps_idx) 
         
         # Calculate CD between Generated Seeds and Sampled GT
-        loss_seeds = self.chamfer_distance(outputs['seeds'][:, :, :3], target_seeds)
+        loss_seeds = self.chamfer_distance(outputs['seeds'][:, :, :3], seeds_targets)
         
         # 3. Combine
         # The paper usually weights these. Seeds are critical early on.

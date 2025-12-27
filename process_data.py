@@ -13,6 +13,10 @@ from torch.utils.data import Dataset, DataLoader
 from typing import Tuple, Optional
 import os
 
+from tqdm import tqdm
+
+from utils import farthest_point_sample, index_points
+
 class DentalCrownDataset(Dataset):
     """
     Dataset class for dental crown point cloud completion task.
@@ -25,6 +29,7 @@ class DentalCrownDataset(Dataset):
         self,
         X_path: str,
         Y_path: str,
+        seeds_path: str,
         normalize: bool = True,
         dtype: str = 'float32',
         augment: bool = False
@@ -42,8 +47,10 @@ class DentalCrownDataset(Dataset):
         self.data = []
         X = np.load(X_path).astype(dtype)
         Y = np.load(Y_path).astype(dtype)
+        seeds = np.load(seeds_path).astype(dtype)
         self.X = X
         self.Y = Y
+        self.seeds = seeds
         
         # # Compute normalization statistics from training data
         # if normalize:
@@ -67,6 +74,7 @@ class DentalCrownDataset(Dataset):
         """
         X_sample = self.X[idx].copy()
         Y_sample = self.Y[idx].copy()
+        seeds_sample = self.seeds[idx].copy()
         # Can normalize if data is not already normalized
         # # Normalize coordinates (not normals)
         # if self.normalize:
@@ -100,8 +108,9 @@ class DentalCrownDataset(Dataset):
         # Convert to torch tensors
         X_tensor = torch.from_numpy(X_sample).float()
         Y_tensor = torch.from_numpy(Y_sample).float()
-        
-        return X_tensor, Y_tensor
+        seeds_tensor = torch.from_numpy(seeds_sample).float()
+
+        return X_tensor, Y_tensor, seeds_tensor
     
     def _augment(self, X: np.ndarray, Y: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Apply random augmentation to point clouds"""
@@ -147,6 +156,7 @@ class SingleSampleDataset(Dataset):
         self,
         X_path: str,
         Y_path: str,
+        seeds_path: str,
         sample_idx: int = 0,
         num_repeats: int = 100,
         normalize: bool = True,
@@ -166,10 +176,12 @@ class SingleSampleDataset(Dataset):
         # Load data
         X = np.load(X_path).astype(dtype)
         Y = np.load(Y_path).astype(dtype)
-        
+        seeds = np.load(seeds_path).astype(dtype)
+
         # Get single sample
         self.X_sample = X[sample_idx].copy()
         self.Y_sample = Y[sample_idx].copy()
+        self.seeds_sample = seeds[sample_idx].copy()
         # self.X_sample, self.Y_sample = align_scene_to_tooth(self.X_sample, self.Y_sample)
         self.num_repeats = num_repeats
         self.normalize = normalize
@@ -197,7 +209,7 @@ class SingleSampleDataset(Dataset):
         """
         X_sample = self.X_sample.copy()
         Y_sample = self.Y_sample.copy()
-        
+        seeds_sample = self.seeds_sample.copy()
         # Normalize coordinates (not normals)
         # if self.normalize:
         #     X_sample[:, :3] = (X_sample[:, :3] - self.coord_mean) / self.coord_std
@@ -210,8 +222,8 @@ class SingleSampleDataset(Dataset):
         # Convert to torch tensors
         X_tensor = torch.from_numpy(X_sample).float()
         Y_tensor = torch.from_numpy(Y_sample).float()
-        
-        return X_tensor, Y_tensor
+        seeds_tensor = torch.from_numpy(seeds_sample).float()
+        return X_tensor, Y_tensor, seeds_tensor
     
     def _augment(self, X: np.ndarray, Y: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Apply random augmentation to point clouds (same as DentalCrownDataset)"""
@@ -503,11 +515,46 @@ def move_and_normalize_scene(
     
     return X_trn_processed, Y_trn_processed, X_val_processed, Y_val_processed
 
+def preprocess_seeds(data_path, save_path, num_seeds=64):
+    print(f"Processing {data_path}...")
+    # Load data (B, N, 6) or (B, N, 3)
+    data = np.load(data_path) 
+    
+    # We only need XYZ for FPS
+    # Assuming data is (B, N, C)
+    points_tensor = torch.tensor(data[:, :, :3], dtype=torch.float32)
+    
+    # Use MPS if available for speed, otherwise CPU
+    device = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
+    points_tensor = points_tensor.to(device)
+    
+    all_seeds = []
+    
+    # Process in batches to avoid OOM
+    BATCH_SIZE = 100
+    for i in tqdm(range(0, len(points_tensor), BATCH_SIZE)):
+        batch = points_tensor[i : i + BATCH_SIZE]
+        
+        # Run FPS
+        # indices: (B, 64)
+        indices = farthest_point_sample(batch, num_seeds)
+        
+        # Gather points
+        # seeds: (B, 64, 3)
+        seeds = index_points(batch, indices)
+        
+        all_seeds.append(seeds.cpu().numpy())
+        
+    all_seeds = np.concatenate(all_seeds, axis=0)
+    print(f"Saved seeds shape: {all_seeds.shape}")
+    np.save(save_path, all_seeds)
 
 # Example usage
 if __name__ == "__main__":
-    move_and_normalize_scene()
-    pass
+    # move_and_normalize_scene()
+    preprocess_seeds('processed_data/Y_trn.npy', 'processed_data/Y_trn_seeds.npy')
+    preprocess_seeds('processed_data/Y_val.npy', 'processed_data/Y_val_seeds.npy')
+    exit()
     print("=== Creating Data Loaders ===\n")
     
     # Create dataloaders
