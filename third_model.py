@@ -13,7 +13,9 @@ from visualization import visualize_dental_pro
 from process_data import DentalCrownDataset, SingleSampleDataset
 
 NUM_EPOCHS = 50
-REPULSION_WEIGHT = 5.0
+REPULSION_WEIGHT = 2.0
+NORMALIZATION_WEIGHT = 1.0
+REPULSION_RADIUS = 0.01
 
 # Move helper functions outside main so they are cleaner
 def chamfer_distance(pred, target):
@@ -85,24 +87,38 @@ def visualize_predictions(model_path='best_seedformer.pth', sample_idx=-1):
                 Y_batch = Y_batch.to(device)
                 
                 outputs = model(X_batch)  # (B, 2048, 3)
-                Y_pred = outputs['final']
+                outputs_final = outputs['final']
+                outputs_seeds = outputs['seeds']
                 
                 # Compute loss for each sample in batch
                 batch_size = X_batch.shape[0]
                 for i in range(batch_size):
-                    # sample_pred = Y_pred[i:i+1, :, :]  # (1, 2048, 3)
-                    sample_true = Y_batch[i:i+1, :, :3]  # (1, 2048, 3)
-                    sample_loss = loss_fn(outputs, sample_true)
-                    sample_loss_repulsion = loss_fn.get_repulsion_loss(Y_pred[i:i+1, :, :], k=4, h=0.05) 
-                    sample_loss = sample_loss[0] + (REPULSION_WEIGHT * sample_loss_repulsion)
-                    # sample_loss = chamfer_distance(sample_pred, sample_true).item()
+                    # Extract single sample predictions and targets
+                    Y_pred = outputs_final[i:i+1, :, :]
+                    Y_pred_seeds = outputs_seeds[i:i+1, :, :]
+                    sample = {'final': Y_pred, 'seeds': Y_pred_seeds}
+                    pred_pos = Y_pred[:, :, :3]
+                    pred_norm = Y_pred[:, :, 3:]
+                    target = Y_batch[i:i+1, :, :]
+                    target_pos = target[:, :, :3]
+                    target_norm = target[:, :, 3:]
+                    
+                    # Compute loss components for this sample (matching training loop)
+                    sample_loss_pos, _, _ = loss_fn(sample, target_pos)
+                    sample_loss_repulsion = loss_fn.get_repulsion_loss(pred_pos, k=4, h=REPULSION_RADIUS)
+                    sample_loss_norm = loss_fn.cosine_loss(pred_norm, target_norm)
+                    
+                    # Combine losses with same weights as training
+                    sample_loss = sample_loss_pos + (REPULSION_WEIGHT * sample_loss_repulsion) + (NORMALIZATION_WEIGHT * sample_loss_norm)
+                    sample_loss = sample_loss.item()  # Convert to Python float
                     
                     if sample_loss < best_loss:
                         best_loss = sample_loss
                         best_X = X_batch[i].cpu().numpy()
                         best_Y_true = Y_batch[i].cpu().numpy()
-                        best_Y_pred = Y_pred[i].cpu().detach().numpy()
-                        best_Y_pred_seeds = outputs['seeds'][i].cpu().detach().numpy()
+                        # Remove batch dimension: Y_pred is (1, 2048, 6), we want (2048, 6)
+                        best_Y_pred = Y_pred[0].cpu().detach().numpy()
+                        best_Y_pred_seeds = outputs_seeds[i].cpu().detach().numpy()
         
         print(f"Best sample loss: {best_loss:.4f}")
         X_viz = best_X
@@ -192,7 +208,7 @@ def main():
     optimizer = optim.Adam(model.parameters(), lr=1e-3)
     
     best_val_loss = float('inf')
-    save_path = "best_seedformer.pth"
+    save_path = "best_seedformer_normals.pth"
 
     # --- THE LOOP ---
     for epoch in range(NUM_EPOCHS):
@@ -208,23 +224,28 @@ def main():
             
             optimizer.zero_grad()
             Y_pred = model(X_batch)
+            pred_pos = Y_pred['final'][:, :, :3]  # First 3 = XYZ
+            pred_norm = Y_pred['final'][:, :, 3:] # Last 3 = Normals
+
+            target_pos = Y_batch[:, :, :3]
+            target_norm = Y_batch[:, :, 3:] 
             
             # Slice :3 just in case data has normals
-            loss = loss_fn(Y_pred, Y_batch[:, :, :3])
+            total_loss_pos, _, _ = loss_fn(Y_pred, target_pos)
 
             # Only apply repulsion to the FINAL output
-            loss_repulsion = loss_fn.get_repulsion_loss(Y_pred['final'], k=4, h=0.05) 
+            loss_repulsion = loss_fn.get_repulsion_loss(pred_pos, k=4, h=REPULSION_RADIUS) 
+            loss_norm = loss_fn.cosine_loss(pred_norm, target_norm)
 
             # Weight it significantly to force the spread
-            total_loss = loss[0] + (REPULSION_WEIGHT * loss_repulsion)
-            # loss = chamfer_distance(Y_pred, Y_batch[:, :, :3])
+            total_loss = total_loss_pos + (REPULSION_WEIGHT * loss_repulsion) + (NORMALIZATION_WEIGHT * loss_norm)
             
             total_loss.backward()
             optimizer.step()
             
             # Update metrics
-            total_train_loss += loss[0].item()
-            pbar.set_postfix({'loss': loss[0].item()}) # Update bar with current batch loss
+            total_train_loss += total_loss.item()
+            pbar.set_postfix({'loss': total_loss.item()}) # Update bar with current batch loss
 
         avg_train_loss = total_train_loss / len(train_loader)
 
@@ -237,10 +258,22 @@ def main():
                 X_batch, Y_batch = X_batch.to(device), Y_batch.to(device)
                 
                 Y_pred = model(X_batch)
-                loss = loss_fn(Y_pred, Y_batch[:, :, :3])
-                loss_repulsion = loss_fn.get_repulsion_loss(Y_pred['final'], k=4, h=0.05) 
-                total_loss = loss[0] + (REPULSION_WEIGHT * loss_repulsion)
-                # loss = chamfer_distance(Y_pred, Y_batch[:, :, :3])
+                pred_pos = Y_pred['final'][:, :, :3]  # First 3 = XYZ
+                pred_norm = Y_pred['final'][:, :, 3:] # Last 3 = Normals
+
+                target_pos = Y_batch[:, :, :3]
+                target_norm = Y_batch[:, :, 3:] 
+            
+                # Slice :3 just in case data has normals
+                total_loss_pos, _, _ = loss_fn(Y_pred, target_pos)
+
+                # Only apply repulsion to the FINAL output
+                loss_repulsion = loss_fn.get_repulsion_loss(pred_pos, k=4, h=REPULSION_RADIUS) 
+                loss_norm = loss_fn.cosine_loss(pred_norm, target_norm)
+
+                # Weight it significantly to force the spread
+                total_loss = total_loss_pos + (REPULSION_WEIGHT * loss_repulsion) + (NORMALIZATION_WEIGHT * loss_norm)
+            
                 total_val_loss += total_loss.item()
         
         avg_val_loss = total_val_loss / len(val_loader)

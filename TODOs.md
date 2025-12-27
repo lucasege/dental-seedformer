@@ -32,7 +32,8 @@
     Getting better here.
 - [X] Check that my overfitting code is good (should I be passing in an entire batch or just a batch full of 1 sample like I believe I currently do? Am I passing in the right data? It feels wrong that my output is so bad)
     Passing in a batch of repeats is fine, that works. I had to fix the normalization part and now it's better. The model is still not really overfitting correctly -- it's in the right space but not really splitting out like I sohuld. I should try to upgrade my loss fn.
+- [X] Implement better loss function (e.g. repulsion), it should be simple to understand and incorporate.
+- [X] Do the other gemini suggestions (check normalization vs. values, check initial seeds are reasonable, etc.)
 
-Dec 24:
-- [ ] Implement better loss function (e.g. repulsion), it should be simple to understand and incorporate.
-- [ ] Do the other gemini suggestions (check normalization vs. values, check initial seeds are reasonable, etc.)
+Dec 26:
+- [ ] Read the paper before I ask/call Ryan -- lots of relevant info to understand

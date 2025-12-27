@@ -45,7 +45,7 @@ class SeedFormer(nn.Module):
             PointUpsampleBlock(decoder_dim, 4, 8)
         ])
 
-        self.head = nn.Linear(decoder_dim, 3)
+        self.head = nn.Linear(decoder_dim, 6)
     
     def forward(self, x):
         """
@@ -103,7 +103,7 @@ class SeedFormerLoss(nn.Module):
         loss = torch.clamp(h - nearest_dists, min=0).mean()
         return loss
 
-    def cosine_loss(pred_normals, target_normals):
+    def cosine_loss(self, pred_normals, target_normals):
         # Cosine Similarity: Dot product of normalized vectors
         # If they point in same direction, dot = 1. Loss = 0.
         # If opposite, dot = -1. Loss = 2.
@@ -125,7 +125,7 @@ class SeedFormerLoss(nn.Module):
         """
         
         # 1. Loss on Final Output (The Standard Exam)
-        loss_final = self.chamfer_distance(outputs['final'], targets)
+        loss_final = self.chamfer_distance(outputs['final'][:, :, :3], targets)
         
         # 2. Loss on Seeds (The Pop Quiz)
         # We need to compare 64 seeds to the Ground Truth.
@@ -140,7 +140,7 @@ class SeedFormerLoss(nn.Module):
         target_seeds = index_points(targets, fps_idx) 
         
         # Calculate CD between Generated Seeds and Sampled GT
-        loss_seeds = self.chamfer_distance(outputs['seeds'], target_seeds)
+        loss_seeds = self.chamfer_distance(outputs['seeds'][:, :, :3], target_seeds)
         
         # 3. Combine
         # The paper usually weights these. Seeds are critical early on.
