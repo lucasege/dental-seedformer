@@ -7,10 +7,13 @@ import torch.optim as optim
 from torch import nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm  # progress bars
-from seedformer import SeedFormer
+from seedformer import SeedFormer, SeedFormerLoss
 from visualization import visualize_dental_pro
 
 from process_data import DentalCrownDataset, SingleSampleDataset
+
+NUM_EPOCHS = 50
+REPULSION_WEIGHT = 5.0
 
 # Move helper functions outside main so they are cleaner
 def chamfer_distance(pred, target):
@@ -54,6 +57,7 @@ def visualize_predictions(model_path='best_seedformer.pth', sample_idx=-1):
     # Create model
     print("Creating model...")
     model = SeedFormer(feature_dim=1024, decoder_dim=128, num_seeds=64).to(device)
+    loss_fn = SeedFormerLoss()
     
     # Load model weights
     try:
@@ -73,31 +77,38 @@ def visualize_predictions(model_path='best_seedformer.pth', sample_idx=-1):
         best_X = None
         best_Y_true = None
         best_Y_pred = None
+        best_Y_pred_seeds = None
         
         with torch.no_grad():
             for X_batch, Y_batch in val_loader:
                 X_batch = X_batch.to(device)
                 Y_batch = Y_batch.to(device)
                 
-                Y_pred = model(X_batch)  # (B, 2048, 3)
+                outputs = model(X_batch)  # (B, 2048, 3)
+                Y_pred = outputs['final']
                 
                 # Compute loss for each sample in batch
                 batch_size = X_batch.shape[0]
                 for i in range(batch_size):
-                    sample_pred = Y_pred[i:i+1, :, :]  # (1, 2048, 3)
+                    # sample_pred = Y_pred[i:i+1, :, :]  # (1, 2048, 3)
                     sample_true = Y_batch[i:i+1, :, :3]  # (1, 2048, 3)
-                    sample_loss = chamfer_distance(sample_pred, sample_true).item()
+                    sample_loss = loss_fn(outputs, sample_true)
+                    sample_loss_repulsion = loss_fn.get_repulsion_loss(Y_pred[i:i+1, :, :], k=4, h=0.05) 
+                    sample_loss = sample_loss[0] + (REPULSION_WEIGHT * sample_loss_repulsion)
+                    # sample_loss = chamfer_distance(sample_pred, sample_true).item()
                     
                     if sample_loss < best_loss:
                         best_loss = sample_loss
                         best_X = X_batch[i].cpu().numpy()
                         best_Y_true = Y_batch[i].cpu().numpy()
                         best_Y_pred = Y_pred[i].cpu().detach().numpy()
+                        best_Y_pred_seeds = outputs['seeds'][i].cpu().detach().numpy()
         
         print(f"Best sample loss: {best_loss:.4f}")
         X_viz = best_X
         Y_true_viz = best_Y_true
         Y_pred_viz = best_Y_pred
+        Y_pred_seeds_viz = best_Y_pred_seeds
         
     else:
         # Use specific sample index
@@ -111,7 +122,9 @@ def visualize_predictions(model_path='best_seedformer.pth', sample_idx=-1):
         Y_sample = Y_sample.unsqueeze(0).to(device)
         
         with torch.no_grad():
-            Y_pred = model(X_sample)  # (1, 2048, 3)
+            outputs = model(X_sample)  # (1, 2048, 3)
+            Y_pred = outputs['final']
+            Y_pred_seeds_viz = outputs['seeds'][0].cpu().detach().numpy()
         
         # Convert to numpy
         X_viz = X_sample[0].cpu().detach().numpy().astype(np.float64)
@@ -126,6 +139,7 @@ def visualize_predictions(model_path='best_seedformer.pth', sample_idx=-1):
     Y_true_batch_viz = Y_true_viz[np.newaxis, :, :3]  # (1, 2048, 3)
     
     Y_pred_batch_viz = Y_pred_viz[np.newaxis, :, :3]  # (1, 2048, 3)
+    Y_pred_seeds_viz = Y_pred_seeds_viz[np.newaxis, :, :3]  # (1, 2048, 3)
     
     print("\nCreating visualizations with visualize_dental_pro...")
     print("(This will open interactive 3D windows - close each window to continue)\n")
@@ -136,6 +150,13 @@ def visualize_predictions(model_path='best_seedformer.pth', sample_idx=-1):
     print("=" * 60)
     print("Close the window to see the prediction...")
     visualize_dental_pro(X_batch_viz, Y_true_batch_viz, sample_idx=0)
+
+    # Visualize Seeds
+    print("\n" + "=" * 60)
+    print("PREDICTION: Jaw (grey) + Predicted Seeds (gold)")
+    print("=" * 60)
+    print("Close the window when done...")
+    visualize_dental_pro(X_batch_viz, Y_pred_seeds_viz, sample_idx=0, paint_color=[1.0, 0.0, 0.0])
     
     # Visualize Prediction
     print("\n" + "=" * 60)
@@ -160,18 +181,18 @@ def main():
         "prefetch_factor": 2
     }
 
-    train_dataset = SingleSampleDataset('processed_data/X_trn.npy', 'processed_data/Y_trn.npy', sample_idx=0, num_repeats=8, normalize=False, augment=True)
-    val_dataset = SingleSampleDataset('processed_data/X_val.npy', 'processed_data/Y_val.npy', sample_idx=0, num_repeats=8, normalize=False, augment=False)
+    train_dataset = DentalCrownDataset('processed_data/X_trn.npy', 'processed_data/Y_trn.npy', normalize=False, augment=True)
+    val_dataset = DentalCrownDataset('processed_data/X_val.npy', 'processed_data/Y_val.npy', normalize=False, augment=False)
 
     train_loader = DataLoader(train_dataset, batch_size=8, shuffle=True, **loader_kwargs)
     val_loader = DataLoader(val_dataset, batch_size=8, shuffle=False, **loader_kwargs)
 
     model = SeedFormer(feature_dim=1024, decoder_dim=128, num_seeds=64).to(device)
+    loss_fn = SeedFormerLoss()
     optimizer = optim.Adam(model.parameters(), lr=1e-3)
     
     best_val_loss = float('inf')
-    NUM_EPOCHS = 200
-    save_path = "best_seedformer_overfit.pth"
+    save_path = "best_seedformer.pth"
 
     # --- THE LOOP ---
     for epoch in range(NUM_EPOCHS):
@@ -189,14 +210,21 @@ def main():
             Y_pred = model(X_batch)
             
             # Slice :3 just in case data has normals
-            loss = chamfer_distance(Y_pred, Y_batch[:, :, :3])
+            loss = loss_fn(Y_pred, Y_batch[:, :, :3])
+
+            # Only apply repulsion to the FINAL output
+            loss_repulsion = loss_fn.get_repulsion_loss(Y_pred['final'], k=4, h=0.05) 
+
+            # Weight it significantly to force the spread
+            total_loss = loss[0] + (REPULSION_WEIGHT * loss_repulsion)
+            # loss = chamfer_distance(Y_pred, Y_batch[:, :, :3])
             
-            loss.backward()
+            total_loss.backward()
             optimizer.step()
             
             # Update metrics
-            total_train_loss += loss.item()
-            pbar.set_postfix({'loss': loss.item()}) # Update bar with current batch loss
+            total_train_loss += loss[0].item()
+            pbar.set_postfix({'loss': loss[0].item()}) # Update bar with current batch loss
 
         avg_train_loss = total_train_loss / len(train_loader)
 
@@ -209,8 +237,11 @@ def main():
                 X_batch, Y_batch = X_batch.to(device), Y_batch.to(device)
                 
                 Y_pred = model(X_batch)
-                loss = chamfer_distance(Y_pred, Y_batch[:, :, :3])
-                total_val_loss += loss.item()
+                loss = loss_fn(Y_pred, Y_batch[:, :, :3])
+                loss_repulsion = loss_fn.get_repulsion_loss(Y_pred['final'], k=4, h=0.05) 
+                total_loss = loss[0] + (REPULSION_WEIGHT * loss_repulsion)
+                # loss = chamfer_distance(Y_pred, Y_batch[:, :, :3])
+                total_val_loss += total_loss.item()
         
         avg_val_loss = total_val_loss / len(val_loader)
 

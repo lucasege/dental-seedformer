@@ -1,7 +1,7 @@
 import open3d as o3d
 import torch
 
-def visualize_dental_pro(X, Y, sample_idx=0):
+def visualize_dental_pro(X, Y, sample_idx=0, paint_color=[1.0, 0.706, 0.0]):
     """
     Interactive 3D viewer.
     - Jaw (Context) = Grey
@@ -38,7 +38,7 @@ def visualize_dental_pro(X, Y, sample_idx=0):
             search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.1, max_nn=30)
         )
 
-    pcd_tooth.paint_uniform_color([1.0, 0.706, 0.0]) # Gold
+    pcd_tooth.paint_uniform_color(paint_color)
 
     # --- Visualize ---
     # This opens a window. You can rotate with mouse, zoom with scroll.

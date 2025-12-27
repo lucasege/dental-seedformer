@@ -2,6 +2,7 @@ import torch
 from torch import nn
 from second_model import SimplePointNetEncoder
 from transformer import PointTransformerBlock
+from utils import farthest_point_sample, index_points # The functions we wrote above
 
 class PointUpsampleBlock(nn.Module):
     def __init__(self, embed_dim, num_heads, upsample_factor):
@@ -37,6 +38,8 @@ class SeedFormer(nn.Module):
 
         self.seed_layer = nn.Linear(feature_dim, num_seeds * decoder_dim)
 
+        self.seed_head = nn.Linear(decoder_dim, 3)
+
         self.decoder_stages = nn.ModuleList([
             PointUpsampleBlock(decoder_dim, 4, 4),
             PointUpsampleBlock(decoder_dim, 4, 8)
@@ -53,19 +56,98 @@ class SeedFormer(nn.Module):
         """
         batch_size, _, _ = x.shape
 
+        # Store intermediate outputs for the loss function
+        outputs = {}
+
         features = self.encoder(x) # (B, feature_dim)
 
         seeds = self.seed_layer(features) # (B, num_seeds * decoder_dim)
-
         x = seeds.view(batch_size, self.num_seeds, self.decoder_dim) # (B, num_seeds, decoder_dim)
 
-        for layer in self.decoder_stages:
+        outputs['seeds'] = self.seed_head(x)
+
+        for i, layer in enumerate(self.decoder_stages):
             x = layer(x)
+            # TODO: explore
+            # outputs[f'stage_{i}'] = self.layer_head[i](x)
 
         # (B, num_points, decoder_dim * num_seeds) -> (B, num_points, 3)
         out = self.head(x)
+        outputs['final'] = out
 
-        return out
+        return outputs
+
+class SeedFormerLoss(nn.Module):
+    def __init__(self):
+        super().__init__()
+
+    def chamfer_distance(self, pred, target):
+        # Your existing CD implementation
+        diff = pred.unsqueeze(2) - target.unsqueeze(1)
+        dist = torch.sum(diff ** 2, dim=-1)
+        min_dist_pred, _ = torch.min(dist, dim=2) 
+        min_dist_target, _ = torch.min(dist, dim=1)
+        return torch.mean(min_dist_pred) + torch.mean(min_dist_target)
+    
+    def get_repulsion_loss(self, pred, k=4, h=0.03): # h is the radius
+        # 1. Pairwise distance
+        dist = torch.cdist(pred, pred, p=2) # (B, N, N)
+        
+        # 2. Neighbors
+        # We want to punish points for being TOO close
+        k_dists, _ = torch.topk(dist, k + 1, largest=False, sorted=True)
+        nearest_dists = k_dists[:, :, 1:] # Drop self-distance
+        
+        # 3. Penalty
+        # Only penalize if distance < h
+        loss = torch.clamp(h - nearest_dists, min=0).mean()
+        return loss
+
+    def cosine_loss(pred_normals, target_normals):
+        # Cosine Similarity: Dot product of normalized vectors
+        # If they point in same direction, dot = 1. Loss = 0.
+        # If opposite, dot = -1. Loss = 2.
+
+        # 1. Normalize predictions (targets are usually already unit length)
+        pred_norm = torch.nn.functional.normalize(pred_normals, dim=-1)
+
+        # 2. Dot Product
+        # (B, N, 3) * (B, N, 3) -> sum -> (B, N)
+        cosine = torch.sum(pred_norm * target_normals, dim=-1)
+
+        # 3. Loss = 1 - cosine (range 0 to 2)
+        return torch.mean(1 - cosine)
+
+    def forward(self, outputs, targets):
+        """
+        outputs: dict containing 'seeds' (B, 64, 3) and 'final' (B, 2048, 3)
+        targets: ground truth (B, 2048, 3)
+        """
+        
+        # 1. Loss on Final Output (The Standard Exam)
+        loss_final = self.chamfer_distance(outputs['final'], targets)
+        
+        # 2. Loss on Seeds (The Pop Quiz)
+        # We need to compare 64 seeds to the Ground Truth.
+        # But we must pick the BEST 64 points from GT to compare against.
+        
+        # Use FPS to sample 64 points from the Ground Truth
+        # (B, 64) indices
+        fps_idx = farthest_point_sample(targets, npoint=64) 
+        
+        # Gather the actual coordinates
+        # (B, 64, 3)
+        target_seeds = index_points(targets, fps_idx) 
+        
+        # Calculate CD between Generated Seeds and Sampled GT
+        loss_seeds = self.chamfer_distance(outputs['seeds'], target_seeds)
+        
+        # 3. Combine
+        # The paper usually weights these. Seeds are critical early on.
+        # Let's weight them equally for now.
+        total_loss = loss_final + loss_seeds
+        
+        return total_loss, loss_final, loss_seeds
 
 
 def test():
