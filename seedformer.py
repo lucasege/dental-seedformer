@@ -1,5 +1,6 @@
 import torch
 from torch import nn
+from encoder import DGCNNEncoder
 from second_model import SimplePointNetEncoder
 from transformer import PointTransformerBlock
 from utils import farthest_point_sample, index_points # The functions we wrote above
@@ -34,7 +35,8 @@ class SeedFormer(nn.Module):
         self.num_seeds = num_seeds
         self.decoder_dim = decoder_dim
 
-        self.encoder = SimplePointNetEncoder(input_dim=6, feature_dim=feature_dim)
+        # self.encoder = SimplePointNetEncoder(input_dim=6, feature_dim=feature_dim)
+        self.encoder = DGCNNEncoder(input_dim=6, feature_dim=feature_dim, k=20)
 
         self.seed_layer = nn.Linear(feature_dim, num_seeds * decoder_dim)
 
@@ -60,6 +62,7 @@ class SeedFormer(nn.Module):
         outputs = {}
 
         features = self.encoder(x) # (B, feature_dim)
+        # print(f"Latent Stats: Mean={features.mean().item():.4f}, Std={features.std().item():.4f}, Max={features.max().item():.4f}")
 
         seeds = self.seed_layer(features) # (B, num_seeds * decoder_dim)
         x = seeds.view(batch_size, self.num_seeds, self.decoder_dim) # (B, num_seeds, decoder_dim)

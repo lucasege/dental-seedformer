@@ -12,7 +12,7 @@ from visualization import visualize_dental_pro
 
 from process_data import DentalCrownDataset, SingleSampleDataset
 
-NUM_EPOCHS = 50
+NUM_EPOCHS = 10
 REPULSION_WEIGHT = 2.0
 NORMALIZATION_WEIGHT = 1.0
 REPULSION_RADIUS = 0.01
@@ -43,9 +43,9 @@ def visualize_predictions(model_path='best_seedformer.pth', sample_idx=-1):
     # Load validation dataset
     print("Loading validation data...")
     val_dataset = DentalCrownDataset(
-        'processed_data/X_val.npy',
-        'processed_data/Y_val.npy',
-        'processed_data/Y_val_seeds.npy',
+        'processed_data/X_trn.npy',
+        'processed_data/Y_trn.npy',
+        'processed_data/Y_trn_seeds.npy',
         normalize=False,
         augment=False
     )
@@ -135,7 +135,7 @@ def visualize_predictions(model_path='best_seedformer.pth', sample_idx=-1):
             print(f"Error: sample_idx {sample_idx} is out of range (dataset has {len(val_dataset)} samples)")
             return
         
-        X_sample, Y_sample = val_dataset[sample_idx]
+        X_sample, Y_sample, seeds_sample = val_dataset[sample_idx]
         X_sample = X_sample.unsqueeze(0).to(device)  # Add batch dimension
         Y_sample = Y_sample.unsqueeze(0).to(device)
         
@@ -199,18 +199,21 @@ def main():
         "prefetch_factor": 2
     }
 
-    train_dataset = DentalCrownDataset('processed_data/X_trn.npy', 'processed_data/Y_trn.npy','processed_data/Y_trn_seeds.npy', normalize=False, augment=True)
+    # train_dataset = SingleSampleDataset('processed_data/X_trn.npy', 'processed_data/Y_trn.npy','processed_data/Y_trn_seeds.npy', num_repeats=8, normalize=False, augment=False)
+    # val_dataset = SingleSampleDataset('processed_data/X_trn.npy', 'processed_data/Y_trn.npy', 'processed_data/Y_trn_seeds.npy', num_repeats=8, normalize=False, augment=False)
+    # val_dataset = SingleSampleDataset('processed_data/X_val.npy', 'processed_data/Y_val.npy', 'processed_data/Y_val_seeds.npy', num_repeats=8, normalize=False, augment=False)
+    train_dataset = DentalCrownDataset('processed_data/X_trn.npy', 'processed_data/Y_trn.npy', 'processed_data/Y_trn_seeds.npy', normalize=False, augment=False)
     val_dataset = DentalCrownDataset('processed_data/X_val.npy', 'processed_data/Y_val.npy', 'processed_data/Y_val_seeds.npy', normalize=False, augment=False)
 
-    train_loader = DataLoader(train_dataset, batch_size=8, shuffle=True, **loader_kwargs)
-    val_loader = DataLoader(val_dataset, batch_size=8, shuffle=False, **loader_kwargs)
+    train_loader = DataLoader(train_dataset, batch_size=16, shuffle=True, **loader_kwargs)
+    val_loader = DataLoader(val_dataset, batch_size=16, shuffle=False, **loader_kwargs)
 
     model = SeedFormer(feature_dim=1024, decoder_dim=128, num_seeds=64).to(device)
     loss_fn = SeedFormerLoss()
     optimizer = optim.Adam(model.parameters(), lr=1e-3)
     
     best_val_loss = float('inf')
-    save_path = "best_seedformer_normals.pth"
+    save_path = "best_seedformer_encoder.pth"
 
     # --- THE LOOP ---
     for epoch in range(NUM_EPOCHS):
@@ -242,6 +245,7 @@ def main():
             total_loss = total_loss_pos + (REPULSION_WEIGHT * loss_repulsion) + (NORMALIZATION_WEIGHT * loss_norm)
             
             total_loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
             
             # Update metrics

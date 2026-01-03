@@ -37,3 +37,8 @@
 
 Dec 26:
 - [ ] Read the paper before I ask/call Ryan -- lots of relevant info to understand
+- [X] Check my overfit logic -- am i passing in the training set to visualize? or the training set? and same thing for training -- i should be assessing and visualizing all the same data
+- [ ] Fix encoder -- loss is blowing up
+    Verify dimensions are correct (e.g. conv1d runs on the right data)
+    Did some fixes here
+- [ ] Ask Claude to fix time blow up
