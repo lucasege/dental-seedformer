@@ -1,8 +1,13 @@
 # Dental Crown Point Cloud Generation
 
-Generate 3D dental crown point clouds from jaw scan context using deep learning.
+Generate 3D dental crown point clouds from jaw scan context using a seedformer architecture (https://arxiv.org/pdf/2207.10315).
 
 Given a dental scan showing neighboring teeth and the gap where a tooth is missing, this model predicts the 3D geometry of a crown that would fit in that space.
+
+This repo is a PoC with a small dataset (1k samples) just to see what was possible. Results weren't great, but this was mostly for learning. To take this project to production I would:
+1. Pre-train a generic seedformer model on a larger public dataset (not just teeth, all shapes/geometries)
+2. Fine tune the model with my smaller dental data set
+3. Utilize a simpler loss function (chamfer distance + some normalization loss)
 
 ## Results
 
