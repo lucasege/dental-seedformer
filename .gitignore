@@ -1,2 +1,24 @@
+# Data (private)
+*.npy
 processed_data/
+
+# Model checkpoints (large)
+*.pth
+
+# Python
 __pycache__/
+*.pyc
+.python-version
+
+# OS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+
+# Generated config files
+*.json
+
+# Claude
+.claude/
