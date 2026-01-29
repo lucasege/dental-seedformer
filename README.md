@@ -11,9 +11,10 @@ This repo is a PoC with a small dataset (1k samples) just to see what was possib
 
 ## Results
 
-![Prediction vs Ground Truth](images/comparison.png)
-
-*Left: Jaw context (grey) with predicted crown (gold). Right: Ground truth crown.*
+| Ground Truth | Seeds | Prediction |
+|:---:|:---:|:---:|
+| ![Ground Truth](images/ground_truth.png) | ![Seeds](images/seeds.png) | ![Prediction](images/prediction.png) |
+| Target crown | 64 seed points | Final output (2048 pts) |
 
 ## Architecture
 
